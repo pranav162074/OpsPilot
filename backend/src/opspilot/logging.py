@@ -4,6 +4,8 @@ import sys
 from contextvars import ContextVar
 from datetime import UTC, datetime
 
+from opentelemetry import trace
+
 # The current request's id, so every log line written while handling it can include it
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
@@ -21,6 +23,11 @@ class JsonFormatter(logging.Formatter):
         request_id = request_id_var.get()
         if request_id:
             entry["request_id"] = request_id
+        # The trace this line was written in: from a log line in Loki straight to its trace
+        span = trace.get_current_span().get_span_context()
+        if span.is_valid:
+            entry["trace_id"] = format(span.trace_id, "032x")
+            entry["span_id"] = format(span.span_id, "016x")
         # Structured values passed as logger.info("...", extra={"fields": {...}})
         fields = getattr(record, "fields", None)
         if isinstance(fields, dict):

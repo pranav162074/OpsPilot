@@ -6,6 +6,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from opspilot.embeddings.base import Embedder
+from opspilot.observability.metrics import EMBEDDING_CACHE
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +28,12 @@ class QueryEmbeddingCache:
         try:
             cached = await self._redis.get(key)
             if isinstance(cached, bytes):
-                return list(struct.unpack(f"<{embedder.dimensions}f", cached))
+                vector = list(struct.unpack(f"<{embedder.dimensions}f", cached))
+                EMBEDDING_CACHE.labels(outcome="hit").inc()
+                return vector
+            EMBEDDING_CACHE.labels(outcome="miss").inc()
         except (RedisError, struct.error):
+            EMBEDDING_CACHE.labels(outcome="error").inc()
             logger.warning("Query embedding cache unavailable", exc_info=True)
 
         vector = await embedder.embed_query(text)

@@ -12,12 +12,14 @@ import logging
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from time import perf_counter
 from typing import Any
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from opspilot.models import Chunk, Document, SourceType
+from opspilot.observability import metrics, tracing
 from opspilot.search.rerank import Reranker
 
 logger = logging.getLogger(__name__)
@@ -167,12 +169,43 @@ async def retrieve(
     reranker: Reranker | None,
     rerank_candidates: int,
     limit: int,
+    caller: str = "api",
     **search: Any,
 ) -> Retrieval:
     """Search, then (with a re-ranker) re-order the top candidates by the cross-encoder.
 
     Everything that searches (the API, the agent's tool, the evaluation) goes through here,
-    so they all rank the same way. A re-ranker that fails costs ordering, not results."""
+    so they all rank the same way, and are all measured here: caller says which it was."""
+    mode = str(getattr(search.get("mode"), "value", search.get("mode")))
+    started = perf_counter()
+    with tracing.span(
+        "retrieve",
+        {
+            "opspilot.retrieval.caller": caller,
+            "opspilot.retrieval.mode": mode,
+            "opspilot.retrieval.limit": limit,
+            "opspilot.retrieval.rerank": reranker is not None,
+        },
+    ) as current:
+        found = await _retrieve(session, reranker, rerank_candidates, limit, **search)
+        current.set_attribute("opspilot.retrieval.results", len(found.results))
+        current.set_attribute("opspilot.retrieval.reranked", found.reranked)
+    outcome = "hit" if found.results else "empty"
+    metrics.RETRIEVALS.labels(caller=caller, mode=mode, outcome=outcome).inc()
+    metrics.RETRIEVAL_DURATION.labels(caller=caller, mode=mode).observe(perf_counter() - started)
+    if found.rerank_failed:
+        metrics.RERANK_FAILURES.inc()
+    return found
+
+
+async def _retrieve(
+    session: AsyncSession,
+    reranker: Reranker | None,
+    rerank_candidates: int,
+    limit: int,
+    **search: Any,
+) -> Retrieval:
+    """A re-ranker that fails costs ordering, not results."""
     fused = await search_chunks(session, **search)
     if reranker is None or not fused:
         return Retrieval(await load_results(session, fused[:limit]), reranked=False)

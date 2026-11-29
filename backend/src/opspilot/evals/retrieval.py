@@ -110,6 +110,7 @@ async def evaluate(
                         reranker=rerank_with,
                         rerank_candidates=settings.rerank_candidates,
                         limit=settings.search_candidates,
+                        caller="eval",
                         workspace_id=workspace_id,
                         query=question["query"],
                         mode=mode,

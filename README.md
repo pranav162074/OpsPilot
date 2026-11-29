@@ -474,6 +474,38 @@ Clients that launch a local command (Claude Desktop, Cursor) use the stdio serve
 - **Safety hints for the model.** Tools carry hints: read-only tools are marked read-only, and the tools that change shared state say in their descriptions to act only when the user asks. Errors come back as tool errors the model can read ("This API key's role isn't allowed to do that", "Rate limited; try again in 12 seconds"), not as crashes.
 - **Switching it off.** `MCP_ENABLED=false` turns off the `/mcp` endpoint.
 
+## Observability
+
+OpsPilot watches other services; this is how it is watched. Metrics, traces and the dashboard live in [`observability/`](backend/src/opspilot/observability/__init__.py).
+
+```bash
+docker compose --profile observability up -d   # Prometheus :9090, Grafana :3002, Jaeger :16686
+# in backend/.env:  OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+Grafana opens on the OpsPilot dashboard, provisioned with its data sources already linked: a dot on the latency graph (an **exemplar**) opens that request's trace in Jaeger, and so does a `trace_id` in a log line.
+
+**Metrics** (`GET /metrics` on the API, `:9101/metrics` on the worker), all defined in [`metrics.py`](backend/src/opspilot/observability/metrics.py):
+
+| Area | What it answers | Metrics |
+|---|---|---|
+| API | How busy, how slow, how often failing, by route | `opspilot_http_requests_total`, `_request_duration_seconds`, `_requests_in_flight` |
+| Model | Tokens and cost, which agent step spends them, model latency | `opspilot_llm_tokens_total{node,type}`, `llm_calls_total`, `llm_call_duration_seconds`, `llm_cost_usd_total` |
+| Agent | Outcomes, run time, failing tools, invented citations, budgets hit | `opspilot_investigations_total`, `investigation_duration_seconds`, `agent_tool_calls_total`, `investigation_invalid_citations_total`, `investigation_budget_exhausted_total` |
+| Retrieval | **Hit rate** (searches finding anything), **citation rate** (retrieved passages worth citing), latency, embedding cache | `opspilot_retrieval_queries_total{outcome}`, `investigation_passages_total{kind}`, `retrieval_duration_seconds`, `embedding_cache_requests_total` |
+| Worker | Tasks by outcome and duration, documents ingested | `opspilot_worker_tasks_total`, `worker_task_duration_seconds`, `ingestion_documents_total` |
+
+- **Bounded labels.** Routes are recorded by template (`/v1/documents/{document_id}`), never by URL, and anything that matched no route is one `unmatched` series, so a scanner trying a million paths adds one line, not a million. No workspace or user ids as labels.
+- **Streams measured to the end.** The middleware is plain ASGI, so an SSE investigation's time runs to its last byte rather than to its first, and nothing is buffered.
+- **Protected.** With `METRICS_TOKEN` set, Prometheus must send it (compared in constant time). Without one, `/metrics` is open in development and **off** in production: metrics name every route and model.
+- **Workers.** Celery runs in another process, so it serves its own metrics. A prefork pool's children are combined through `PROMETHEUS_MULTIPROC_DIR`; the solo pool (Windows) needs nothing.
+
+**Traces** (OpenTelemetry, OTLP/HTTP to Jaeger, Tempo or anything else): a request's span contains its SQL queries, Redis commands and outgoing HTTP calls, and **continues into the worker**: the trace context rides in the Celery message headers, so one trace runs from the upload to the indexed document, or from the alert webhook to the finished investigation. An incoming `traceparent` header is continued, so OpsPilot joins a caller's trace. Each investigation is a span with its model calls and tool calls as children, named and labelled by the OpenTelemetry **GenAI conventions** (`chat gemini-3.8-flash`, `gen_ai.usage.input_tokens`, `execute_tool query_prometheus`) and the searches inside them (`retrieve`, with mode, results and whether it was re-ranked). Model and tool spans are recorded from the timings the agent already keeps, so tracing adds no work to the agent. Every JSON log line carries `trace_id` and `span_id`. Sampling is parent-based (`TRACING_SAMPLE_RATIO`): a sampled caller stays sampled. Without `OTEL_EXPORTER_OTLP_ENDPOINT`, nothing is set up and the spans cost nothing.
+
+**The dashboard is code.** [`dashboards.py`](backend/src/opspilot/observability/dashboards.py) declares 25 panels in five rows (API, model and cost, agent, retrieval, worker) in a few lines each; `uv run python -m opspilot.cli dashboards` renders the JSON Grafana loads. Nobody edits the JSON: Grafana refuses UI edits to it, CI fails if it's out of date, and a test checks that **every metric every query uses exists**, so renaming a metric breaks the build instead of a graph in the middle of an incident.
+
+**Alerts** ([`opspilot-alerts.yml`](observability/prometheus/opspilot-alerts.yml)): API down, 5xx above 5%, p95 above 2 s (investigations excluded), model spend above $2/hour, retrieval hit rate below 80%, investigations failing, invented citations, worker tasks failing. They're checked against the metrics too. They reach OpsPilot through Alertmanager like any other alert, so OpsPilot opens incidents about itself, all **medium or low on purpose**: only high and critical incidents start an investigation, and a spend alert that started a paid investigation would feed itself.
+
 ## Checks
 
 From `backend/`, the same checks CI runs on every pull request:
@@ -483,6 +515,7 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy src
 uv run alembic check
+uv run python -m opspilot.cli dashboards --check
 uv run pytest
 ```
 

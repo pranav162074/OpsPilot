@@ -70,6 +70,9 @@ jobs:
       - name: Check migrations match models
         run: uv run alembic check
 
+      - name: Check the Grafana dashboard matches its code
+        run: uv run python -m opspilot.cli dashboards --check
+
       - name: Test
         run: uv run pytest
 

@@ -1,0 +1,95 @@
+# Alerts about OpsPilot itself. Every metric used here is checked to exist by
+# tests/test_observability.py.
+#
+# Severities are medium or low on purpose: Alertmanager sends these to OpsPilot like any other
+# alert, and only high and critical incidents start an investigation automatically. A spend
+# alert that started a (paid) investigation would feed itself.
+groups:
+  - name: opspilot
+    rules:
+      - alert: OpsPilotApiDown
+        expr: up{job="opspilot-api"} == 0
+        for: 1m
+        labels:
+          severity: medium
+          service: opspilot
+        annotations:
+          summary: OpsPilot's API isn't answering /metrics
+          description: Prometheus can't scrape the API. (This alert can't reach OpsPilot while it's down; Alertmanager retries.)
+
+      - alert: OpsPilotServerErrors
+        expr: >
+          sum(rate(opspilot_http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(opspilot_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: medium
+          service: opspilot
+        annotations:
+          summary: "More than 5% of OpsPilot's requests fail ({{ $value | humanizePercentage }})"
+          description: Check the API's logs; the dashboard's slowest-routes and error panels show where.
+
+      - alert: OpsPilotSlowRequests
+        # Investigations and MCP sessions are long by nature, so they're left out
+        expr: >
+          histogram_quantile(0.95, sum by (le) (rate(
+            opspilot_http_request_duration_seconds_bucket{route!~"/v1/investigations.*|/mcp.*"}[5m]))) > 2
+        for: 10m
+        labels:
+          severity: medium
+          service: opspilot
+        annotations:
+          summary: "OpsPilot's p95 latency is {{ $value | humanizeDuration }}"
+          description: Excluding investigations. Usually the database or the embedding API; open a slow request's trace from the latency panel's exemplars.
+
+      - alert: OpsPilotModelSpendHigh
+        expr: sum(increase(opspilot_llm_cost_usd_total[1h])) > 2
+        labels:
+          severity: medium
+          service: opspilot
+        annotations:
+          summary: "Model spend in the last hour: ${{ $value | printf \"%.2f\" }}"
+          description: Above $2/hour at list price. Workspaces' monthly budgets still apply; see GET /v1/usage.
+
+      - alert: OpsPilotRetrievalHitRateLow
+        expr: >
+          sum(rate(opspilot_retrieval_queries_total{outcome="hit"}[30m]))
+            / sum(rate(opspilot_retrieval_queries_total[30m])) < 0.8
+          and sum(increase(opspilot_retrieval_queries_total[30m])) > 20
+        for: 15m
+        labels:
+          severity: low
+          service: opspilot
+        annotations:
+          summary: "Only {{ $value | humanizePercentage }} of searches find anything"
+          description: Documents may be failing to index (see the dead-letter queue), or embeddings changed model without a reindex.
+
+      - alert: OpsPilotInvestigationsFailing
+        expr: >
+          sum(increase(opspilot_investigations_total{outcome=~"failed|timed_out"}[30m]))
+            / sum(increase(opspilot_investigations_total[30m])) > 0.2
+          and sum(increase(opspilot_investigations_total[30m])) >= 5
+        labels:
+          severity: medium
+          service: opspilot
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of investigations fail or time out"
+          description: Usually the model provider (rate limits, an outage) or a telemetry source timing out.
+
+      - alert: OpsPilotInventedCitations
+        expr: sum(increase(opspilot_investigation_invalid_citations_total[1h])) > 3
+        labels:
+          severity: low
+          service: opspilot
+        annotations:
+          summary: The agent cited passages it never retrieved
+          description: They're removed from answers, but a rise means a prompt or model change made grounding worse. Run the answer evaluations.
+
+      - alert: OpsPilotWorkerTasksFailing
+        expr: sum(increase(opspilot_worker_tasks_total{outcome="failure"}[15m])) > 3
+        labels:
+          severity: medium
+          service: opspilot
+        annotations:
+          summary: OpsPilot's worker tasks are failing
+          description: See GET /v1/dead-letters for what failed and why.

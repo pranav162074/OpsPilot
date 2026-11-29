@@ -39,6 +39,7 @@ from opspilot.agent.prompts import (
     SYSTEM_PROMPT,
 )
 from opspilot.agent.tools import Retrieved
+from opspilot.observability import metrics, tracing
 
 CITATION = re.compile(r"\[c:([0-9a-fA-F-]{36})\]")
 # Tool inputs and outputs are cut in the stored trace; the full text lives in the documents
@@ -72,9 +73,12 @@ class Trace:
     def llm(self, node: str, message: BaseMessage, started: float) -> None:
         usage = getattr(message, "usage_metadata", None) or {}
         self.llm_calls += 1
-        self.input_tokens += int(usage.get("input_tokens", 0))
-        self.output_tokens += int(usage.get("output_tokens", 0))
+        input_tokens = int(usage.get("input_tokens", 0))
+        output_tokens = int(usage.get("output_tokens", 0))
+        self.input_tokens += input_tokens
+        self.output_tokens += output_tokens
         tool_calls = getattr(message, "tool_calls", None) or []
+        observe_llm_call(node, message, started, input_tokens, output_tokens, tool_calls)
         self.events.append(
             {
                 "type": "llm",
@@ -113,6 +117,7 @@ class Trace:
 
     def tool(self, name: str, args: dict[str, Any], output: str, started: float, ok: bool) -> None:
         self.tool_calls += 1
+        observe_tool_call(name, started, ok)
         self.events.append(
             {
                 "type": "tool",
@@ -124,6 +129,52 @@ class Trace:
             }
         )
         self._emit()
+
+
+def model_of(message: BaseMessage) -> str:
+    """The model that answered, as the provider reports it ("unknown" for test fakes)."""
+    metadata = getattr(message, "response_metadata", None) or {}
+    name = metadata.get("model_name") or metadata.get("model")
+    return str(name) if name else "unknown"
+
+
+def observe_llm_call(
+    node: str,
+    message: BaseMessage,
+    started: float,
+    input_tokens: int,
+    output_tokens: int,
+    tool_calls: list[Any],
+) -> None:
+    model = model_of(message)
+    metrics.LLM_CALLS.labels(model=model, node=node).inc()
+    metrics.LLM_TOKENS.labels(model=model, node=node, type="input").inc(input_tokens)
+    metrics.LLM_TOKENS.labels(model=model, node=node, type="output").inc(output_tokens)
+    metrics.LLM_DURATION.labels(model=model, node=node).observe(time.perf_counter() - started)
+    # GenAI semantic conventions: the span name is "{operation} {model}"
+    tracing.record_finished(
+        f"chat {model}",
+        started,
+        {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.request.model": model,
+            "gen_ai.usage.input_tokens": input_tokens,
+            "gen_ai.usage.output_tokens": output_tokens,
+            "opspilot.agent.node": node,
+            "opspilot.agent.tool_calls": [c["name"] for c in tool_calls],
+        },
+    )
+
+
+def observe_tool_call(name: str, started: float, ok: bool) -> None:
+    metrics.TOOL_CALLS.labels(tool=name, outcome="ok" if ok else "error").inc()
+    metrics.TOOL_DURATION.labels(tool=name).observe(time.perf_counter() - started)
+    tracing.record_finished(
+        f"execute_tool {name}",
+        started,
+        {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name},
+        ok=ok,
+    )
 
 
 def text_of(message: BaseMessage) -> str:

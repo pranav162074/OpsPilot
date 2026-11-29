@@ -153,6 +153,7 @@ def build_tools(
                 reranker=reranker,
                 rerank_candidates=settings.rerank_candidates,
                 limit=5,
+                caller="agent",
                 workspace_id=workspace_id,
                 query=query,
                 mode=SearchMode.HYBRID,

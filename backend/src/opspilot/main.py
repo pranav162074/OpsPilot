@@ -30,6 +30,8 @@ from opspilot.embeddings.cache import QueryEmbeddingCache
 from opspilot.logging import configure_logging
 from opspilot.mcp_server.http import McpEndpoint
 from opspilot.middleware import RequestIdMiddleware
+from opspilot.observability.http import MetricsMiddleware, metrics_router
+from opspilot.observability.tracing import configure_tracing
 from opspilot.ratelimit import RateLimiter
 from opspilot.search.rerank import build_reranker
 from opspilot.storage import S3Store, build_store
@@ -40,6 +42,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Builds the app. Tests pass their own settings, for example a tiny rate limit."""
     settings = settings or get_settings()
     mcp: McpEndpoint | None = None
+    # Before the engine is created in the lifespan, so its queries are traced
+    tracing = configure_tracing(settings, "api")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -89,6 +93,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="OpsPilot", version=__version__, lifespan=lifespan)
     app.add_middleware(RequestIdMiddleware)
+    # Outside the request id middleware, so its time covers everything the app does
+    app.add_middleware(MetricsMiddleware)
     register_error_handlers(app)
     app.include_router(health.router)
     app.include_router(workspaces.router)
@@ -102,10 +108,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(usage.router)
     app.include_router(sources.router)
     app.include_router(dead_letters.router)
+    app.include_router(metrics_router(settings))
     if settings.mcp_enabled:
         # The same tools for AI assistants, at /mcp (see opspilot/mcp_server)
         mcp = McpEndpoint(app, settings)
         app.router.routes.append(mcp.route)
+    if tracing:
+        from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+        # A server span per request, continuing the caller's trace (traceparent header).
+        # Health checks and scrapes are left out: they'd be most of the traces and say nothing.
+        FastAPIInstrumentor.instrument_app(
+            app,
+            excluded_urls="/metrics,/health/live,/health/ready",
+            exclude_spans=["receive", "send"],
+        )
     return app
 
 

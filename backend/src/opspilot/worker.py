@@ -38,6 +38,8 @@ from opspilot.ingestion.service import (
 )
 from opspilot.logging import configure_logging, request_id_var
 from opspilot.models import Source
+from opspilot.observability import metrics
+from opspilot.observability import worker as _worker_observability  # noqa: F401 (signals)
 from opspilot.search.rerank import build_reranker
 from opspilot.sources.sync import SyncResult, SyncRetry, due_sources, sync_source
 from opspilot.storage import build_store
@@ -113,7 +115,9 @@ def ingest_document_task(self: Task[Any, Any], document_id: str, request_id: str
             finally:
                 await embedder.aclose()
 
-        return _run(job).value
+        outcome = _run(job)
+        metrics.INGESTIONS.labels(outcome=outcome.value).inc()
+        return outcome.value
     except TRANSIENT_ERRORS as exc:
         # Back off 5s, 10s, 20s, 40s, 60s, or as long as a rate-limited API asks
         countdown = min(60, 5 * 2**self.request.retries)
