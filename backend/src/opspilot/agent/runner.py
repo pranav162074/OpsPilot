@@ -13,13 +13,15 @@ finished stage, up to agent_max_attempts claims in all.
 import enum
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 from langchain_core.language_models import BaseChatModel
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -35,6 +37,7 @@ from opspilot.models import (
     SourceType,
 )
 from opspilot.models.incident import Incident, IncidentEvent
+from opspilot.observability import metrics, tracing
 from opspilot.search.rerank import Reranker
 
 logger = logging.getLogger(__name__)
@@ -176,6 +179,66 @@ async def execute_investigation(
             )
             await session.commit()
 
+    with tracing.span(
+        "investigation",
+        {
+            "opspilot.investigation.id": str(investigation_id),
+            "opspilot.investigation.strategy": claimed.strategy,
+            "opspilot.investigation.attempt": claimed.attempts,
+            "opspilot.investigation.resumed": bool(claimed.checkpoint),
+        },
+    ) as current:
+        outcome = await _execute(
+            investigation_id=investigation_id,
+            claimed=claimed,
+            llm=llm,
+            sessionmaker=sessionmaker,
+            settings=settings,
+            embedder=embedder,
+            query_cache=query_cache,
+            telemetry_http=telemetry_http,
+            reranker=reranker,
+            on_event=on_event,
+            save_checkpoint=save_checkpoint,
+        )
+        current.set_attribute("opspilot.investigation.outcome", outcome.value)
+        if outcome is not RunOutcome.COMPLETED:
+            current.set_status(Status(StatusCode.ERROR, outcome.value))
+    metrics.INVESTIGATIONS.labels(strategy=claimed.strategy, outcome=outcome.value).inc()
+    return outcome
+
+
+def _observe_result(result: InvestigationResult) -> None:
+    metrics.INVESTIGATION_DURATION.labels(strategy=result.strategy).observe(
+        result.latency_ms / 1000
+    )
+    metrics.LLM_COST.labels(strategy=result.strategy).inc(float(result.cost_usd or 0))
+    metrics.INVESTIGATION_PASSAGES.labels(kind="retrieved").inc(result.sources_considered)
+    metrics.INVESTIGATION_PASSAGES.labels(kind="cited").inc(len(result.citations))
+    metrics.INVALID_CITATIONS.inc(result.invalid_citations)
+    if result.budget_exhausted:
+        metrics.BUDGET_EXHAUSTED.inc()
+    span = trace.get_current_span()
+    span.set_attribute("gen_ai.usage.input_tokens", result.trace.input_tokens)
+    span.set_attribute("gen_ai.usage.output_tokens", result.trace.output_tokens)
+    span.set_attribute("opspilot.investigation.cost_usd", float(result.cost_usd or 0))
+    span.set_attribute("opspilot.investigation.citations", len(result.citations))
+
+
+async def _execute(
+    *,
+    investigation_id: uuid.UUID,
+    claimed: Any,
+    llm: BaseChatModel,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    embedder: Embedder,
+    query_cache: QueryEmbeddingCache,
+    telemetry_http: httpx.AsyncClient | None,
+    reranker: Reranker | None,
+    on_event: Callable[[dict[str, Any]], None] | None,
+    save_checkpoint: Callable[[Checkpoint], Awaitable[None]],
+) -> RunOutcome:
     try:
         result = await run_investigation(
             llm=llm,
@@ -205,6 +268,7 @@ async def execute_investigation(
         )
         return RunOutcome.FAILED
 
+    _observe_result(result)
     await _finish(sessionmaker, investigation_id, result, None)
     return RunOutcome.COMPLETED
 

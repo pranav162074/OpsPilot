@@ -1,0 +1,14 @@
+# Loads every dashboard JSON in /var/lib/grafana/dashboards. They're generated from
+# backend/src/opspilot/observability/dashboards.py: change that, then run
+#   uv run python -m opspilot.cli dashboards
+apiVersion: 1
+
+providers:
+  - name: opspilot
+    folder: OpsPilot
+    type: file
+    # Generated files: edits in the UI would be lost on the next start, so they're refused
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

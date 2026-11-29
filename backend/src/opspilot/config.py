@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -124,6 +124,23 @@ class Settings(BaseSettings):
     # ("none" switches that off)
     auto_investigate_severity: Literal["critical", "high", "medium", "low", "none"] = "high"
 
+    # Observability (see observability/). Prometheus scrapes GET /metrics; with a token set
+    # it must send it as a bearer token. Without one, /metrics is open, except in production
+    # where it is switched off.
+    metrics_enabled: bool = True
+    metrics_token: SecretStr | None = None
+    # The worker serves its own metrics on this port (0 = off). With a prefork pool, set
+    # PROMETHEUS_MULTIPROC_DIR to an empty directory so the processes' metrics are combined.
+    worker_metrics_port: int = 9101
+    worker_metrics_host: str = "127.0.0.1"
+    # Traces go to this OTLP/HTTP endpoint (http://localhost:4318 for Jaeger from compose).
+    # Unset: tracing is off unless TRACING_ENABLED=true (spans then go nowhere).
+    otel_exporter_otlp_endpoint: str | None = None
+    tracing_enabled: bool | None = None
+    # Share of traces kept (1.0 = all). A request arriving with a sampled traceparent is kept.
+    tracing_sample_ratio: float = Field(default=1.0, ge=0.0, le=1.0)
+    otel_service_name: str = "opspilot"
+
     @property
     def allow_private_integration_urls(self) -> bool:
         if self.integrations_allow_private_urls is not None:
@@ -139,6 +156,9 @@ class Settings(BaseSettings):
         "s3_endpoint_url",
         "s3_access_key_id",
         "s3_secret_access_key",
+        "metrics_token",
+        "otel_exporter_otlp_endpoint",
+        "tracing_enabled",
         mode="before",
     )
     @classmethod

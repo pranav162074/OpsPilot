@@ -1,11 +1,12 @@
 # Scrapes Kuturl and the exporters for its Redis and Postgres, and evaluates the alert rules
-# that turn trouble into OpsPilot incidents (through Alertmanager).
+# that turn trouble into OpsPilot incidents (through Alertmanager). Also scrapes OpsPilot.
 global:
   scrape_interval: 10s
   evaluation_interval: 10s
 
 rule_files:
   - /etc/prometheus/alerts.yml
+  - /etc/prometheus/opspilot-alerts.yml
 
 alerting:
   alertmanagers:
@@ -34,6 +35,20 @@ scrape_configs:
       - targets: ["kuturl-postgres-exporter:9187"]
         labels:
           service: kuturl
+
+  # OpsPilot itself, running on your machine (uv run ...). Without METRICS_TOKEN, /metrics is
+  # open in development; with one, add:  authorization: { credentials: <the token> }
+  - job_name: opspilot-api
+    static_configs:
+      - targets: ["host.docker.internal:8000"]
+        labels:
+          service: opspilot
+
+  - job_name: opspilot-worker
+    static_configs:
+      - targets: ["host.docker.internal:9101"]
+        labels:
+          service: opspilot
 
   - job_name: prometheus
     static_configs:

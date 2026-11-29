@@ -21,6 +21,15 @@ dependencies = [
     "mcp>=2.3,<3",
     "cryptography>=50.0",
     "boto3>=1.40",
+    "prometheus-client>=0.26.0",
+    "opentelemetry-api>=1.45.2",
+    "opentelemetry-sdk>=1.45.2",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.2",
+    "opentelemetry-instrumentation-fastapi>=0.66b2",
+    "opentelemetry-instrumentation-sqlalchemy>=0.66b2",
+    "opentelemetry-instrumentation-httpx>=0.66b2",
+    "opentelemetry-instrumentation-redis>=0.66b2",
+    "opentelemetry-instrumentation-celery>=0.66b2",
 ]
 
 [project.scripts]
@@ -68,6 +77,8 @@ select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC", "S"]
 [tool.ruff.lint.per-file-ignores]
 # assert is how pytest works, and tests use fixed fake secrets
 "tests/**" = ["S101", "S105", "S106"]
+# PromQL queries read best on one line each
+"src/opspilot/observability/dashboards.py" = ["E501"]
 
 [tool.mypy]
 strict = true

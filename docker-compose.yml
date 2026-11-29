@@ -4,6 +4,9 @@
 #   docker compose up -d                   Postgres and Redis for OpsPilot
 #   docker compose --profile demo up -d    ...plus Kuturl and its telemetry: the system that
 #                                          OpsPilot investigates (see demo/README.md)
+#   docker compose --profile observability up -d
+#                                          Prometheus, Grafana and Jaeger watching OpsPilot
+#                                          itself (see "Observability" in README.md)
 name: opspilot
 
 services:
@@ -129,11 +132,20 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.16.0
-    profiles: ["demo"]
+    profiles: ["demo", "observability"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Keeps exemplars: the trace ids attached to latency samples
+      - --enable-feature=exemplar-storage
     volumes:
       - ./demo/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./demo/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./observability/prometheus/opspilot-alerts.yml:/etc/prometheus/opspilot-alerts.yml:ro
       - prometheus-data:/prometheus
+    # Scrapes OpsPilot on your machine (built in on Docker Desktop)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "9090:9090"
 
@@ -166,6 +178,38 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on:
       - loki
+
+  # ------------------------------------------------------------------------------------
+  # Observability for OpsPilot itself: traces (Jaeger), dashboards (Grafana)
+  # ------------------------------------------------------------------------------------
+
+  jaeger:
+    # Jaeger v2: built on the OpenTelemetry Collector, takes OTLP directly. Keeps traces in
+    # memory, so they're gone when it restarts (fine for development)
+    image: cr.jaegertracing.io/jaegertracing/jaeger:2.23.0
+    profiles: ["observability"]
+    ports:
+      - "127.0.0.1:16686:16686"  # the UI
+      - "127.0.0.1:4318:4318"    # OTLP over HTTP: OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+
+  grafana:
+    image: grafana/grafana:13.2.4
+    profiles: ["observability"]
+    environment:
+      # Local only: anyone reaching localhost:3002 is an admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/opspilot.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      # 3002: Kuturl's demo already uses 3001
+      - "127.0.0.1:3002:3000"
+    depends_on:
+      - prometheus
+      - jaeger
 
   # S3-compatible storage for original files (STORAGE_BACKEND=s3). Start it with:
   #   docker compose --profile storage up -d objects
