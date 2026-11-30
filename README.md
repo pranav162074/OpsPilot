@@ -506,6 +506,46 @@ Grafana opens on the OpsPilot dashboard, provisioned with its data sources alrea
 
 **Alerts** ([`opspilot-alerts.yml`](observability/prometheus/opspilot-alerts.yml)): API down, 5xx above 5%, p95 above 2 s (investigations excluded), model spend above $2/hour, retrieval hit rate below 80%, investigations failing, invented citations, worker tasks failing. They're checked against the metrics too. They reach OpsPilot through Alertmanager like any other alert, so OpsPilot opens incidents about itself, all **medium or low on purpose**: only high and critical incidents start an investigation, and a spend alert that started a paid investigation would feed itself.
 
+## The dashboard
+
+A Next.js 16 app in [`web/`](web/src/app/layout.tsx) for people on call:
+- **Ask:** an investigation streams step by step as the agent works, then shows its answer with numbered, clickable sources.
+- **Incidents:** each with its investigation, timeline and actions (acknowledge, resolve, investigate again).
+- **Proposed actions:** approve or reject. An action the sources don't back needs an explicit "I checked it".
+- **Investigations:** each with every model and tool call that led to its answer, plus tokens and cost.
+
+```bash
+cd web
+npm install
+copy .env.example .env.local       # OPSPILOT_API_URL=http://localhost:8000
+npm run dev                        # http://localhost:3100, sign in with a workspace API key
+```
+
+- **The API key never reaches the browser's JavaScript.** Signing in checks the key against `GET /v1/me`, then keeps it in an **httpOnly, SameSite=Strict** cookie. Pages are rendered on the server, and actions are server actions, so the Next.js server calls the API with the key (backend-for-frontend). The browser never talks to the API directly, so the API needs no CORS. An XSS bug couldn't steal the key, and a test checks `document.cookie` can't see it.
+- **Streaming through the server.** `POST /api/investigations/stream` adds the key and relays the API's Server-Sent Events as they arrive (piped, not buffered). The browser reads them with `fetch` and a small SSE parser, because `EventSource` can't POST a question. The parser is tested on events split across network chunks, even in the middle of a multi-byte character.
+- **CSRF.** Server actions check the Origin header (Next.js does), the SameSite=Strict cookie isn't sent cross-site, and the stream route refuses a foreign Origin itself, because a forged request could start a paid investigation.
+- **Answers render as elements, never as HTML.** The agent's `[c:<chunk id>]` markers become numbered links to the source list (numbered in order of first mention), and a small Markdown subset (paragraphs, lists, bold, code) is built into React elements. An answer quoting `<script>` from a runbook shows the text and runs nothing (tested in the browser). A Content-Security-Policy with `frame-ancestors 'none'` and `object-src 'none'` is sent on every page.
+- **Roles show.** A viewer key sees everything but can't start investigations. If it tries to acknowledge, it's told why, rather than failing silently.
+
+**Tests.** Unit tests (Vitest) cover citation numbering, the SSE parser and the answer renderer. 14 browser tests (Playwright, Chromium) run against the production build and a mock of the API ([`e2e/mock-api.mjs`](web/e2e/mock-api.mjs)), with the same shapes, roles and errors and a stream that takes its time. That way CI needs no database, model or keys. They cover:
+- sign in and out, and the cookie's flags
+- an answer that appears only after its steps have streamed in
+- citations and sources
+- XSS
+- a failed run
+- a viewer's limits
+- cross-site and anonymous calls to the stream
+- incident filters, acknowledging and resolving
+- approving and rejecting actions, including the confirmation for unverified ones
+- the security headers
+
+```bash
+npm run lint && npm run typecheck && npm test
+npm run build
+npx playwright install chromium    # once
+npm run e2e
+```
+
 ## Checks
 
 From `backend/`, the same checks CI runs on every pull request:
