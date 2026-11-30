@@ -34,8 +34,8 @@ The plan OpsPilot is built against: one branch at a time, each with tests, a pul
 
 | # | Planned branch | Status |
 |---|---|---|
-| 12 | `feat/observability`: OpenTelemetry traces, Prometheus metrics (latency, tokens, cost, retrieval hit rate), Grafana dashboards in code | 🔨 |
-| 13 | `feat/web-ui`: Next.js dashboard (streamed chat, incident view, citations) with Playwright tests | ⬜ |
+| 12 | `feat/observability`: OpenTelemetry traces, Prometheus metrics (latency, tokens, cost, retrieval hit rate), Grafana dashboards in code | ✅ |
+| 13 | `feat/web-ui`: Next.js dashboard (streamed chat, incident view, citations) with Playwright tests | 🔨 |
 | 14 | `perf/load-testing`: JMeter tests for ingestion and querying, optimisations with before/after numbers | ⬜ |
 | 15 | `feat/kubernetes`: multi-stage images, manifests, worker autoscaling, kind smoke test in CI | ⬜ |
 | 16 | `feat/aws-terraform`: VPC, compute, S3, ECR, IAM, secrets; deploys via GitHub OIDC; teardown script | ⬜ |
@@ -47,8 +47,9 @@ The plan OpsPilot is built against: one branch at a time, each with tests, a pul
 2. ✅ **#9 `feat/agent-v2`.** The rest of the planned agent: the plan → evidence → hypotheses → verify flow, token budget, resumable runs, human approval before actions, and draft postmortems (#10's gap).
 3. ✅ **`feat/answer-quality`.** The rest of #5–#7: re-ranker, CI evaluation gate, SSE streaming, prompt-injection defences, cost tracking, faithfulness evaluation.
 4. ✅ **`feat/sources-storage`.** The rest of #3–#4: GitHub connector, S3/MinIO storage, dead-letter queue, code chunking.
-5. 🔨 **#12 `feat/observability`.** Prometheus metrics for the API, the model, the agent, retrieval and the worker; OpenTelemetry traces from request to worker; the Grafana dashboard and alert rules as code, checked in CI.
-6. Then #13 → #17 as planned.
+5. ✅ **#12 `feat/observability`.** Prometheus metrics for the API, the model, the agent, retrieval and the worker; OpenTelemetry traces from request to worker; the Grafana dashboard and alert rules as code, checked in CI.
+6. 🔨 **#13 `feat/web-ui`.** The Next.js dashboard: streamed investigations, incidents with their answers and timelines, approving proposed actions; Playwright tests in CI.
+7. Then #14 → #17 as planned.
 
 ## Ground rules
 
