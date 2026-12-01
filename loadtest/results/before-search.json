@@ -1,0 +1,48 @@
+{
+  "scenario": "search",
+  "users": 20,
+  "duration_s": 60,
+  "corpus": 400,
+  "stats": {
+    "all": {
+      "requests": 7842,
+      "throughput_per_s": 130.8,
+      "mean_ms": 140.7,
+      "p50_ms": 120.0,
+      "p95_ms": 276.0,
+      "p99_ms": 352.0,
+      "max_ms": 496.0,
+      "error_rate": 0.0
+    },
+    "search hybrid": {
+      "requests": 3530,
+      "throughput_per_s": 58.9,
+      "mean_ms": 153.3,
+      "p50_ms": 127.0,
+      "p95_ms": 303.5,
+      "p99_ms": 363.7,
+      "max_ms": 496.0,
+      "error_rate": 0.0
+    },
+    "search keyword": {
+      "requests": 2352,
+      "throughput_per_s": 39.3,
+      "mean_ms": 120.4,
+      "p50_ms": 105.0,
+      "p95_ms": 222.4,
+      "p99_ms": 283.5,
+      "max_ms": 383.0,
+      "error_rate": 0.0
+    },
+    "search vector": {
+      "requests": 1960,
+      "throughput_per_s": 32.8,
+      "mean_ms": 142.4,
+      "p50_ms": 122.0,
+      "p95_ms": 273.0,
+      "p99_ms": 348.4,
+      "max_ms": 488.0,
+      "error_rate": 0.0
+    }
+  }
+}

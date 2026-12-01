@@ -12,8 +12,10 @@ def create_engine(settings: Settings) -> AsyncEngine:
     # pool_pre_ping replaces connections the database closed while they sat idle
     return create_async_engine(
         settings.database_url,
-        pool_size=5,
-        max_overflow=10,
+        # Each request holds one connection while it runs: fewer than the concurrent
+        # requests, and the rest queue for a connection (seen as p95 under load)
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
         pool_pre_ping=True,
     )
 

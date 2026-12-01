@@ -506,6 +506,32 @@ Grafana opens on the OpsPilot dashboard, provisioned with its data sources alrea
 
 **Alerts** ([`opspilot-alerts.yml`](observability/prometheus/opspilot-alerts.yml)): API down, 5xx above 5%, p95 above 2 s (investigations excluded), model spend above $2/hour, retrieval hit rate below 80%, investigations failing, invented citations, worker tasks failing. They're checked against the metrics too. They reach OpsPilot through Alertmanager like any other alert, so OpsPilot opens incidents about itself, all **medium or low on purpose**: only high and critical incidents start an investigation, and a spend alert that started a paid investigation would feed itself.
 
+## Load testing
+
+JMeter plans for search and ingestion ([`loadtest/`](loadtest/RESULTS.md)), a runner that sets them up and summarises them, and the changes they led to, measured before and after on the same machine and data:
+
+| | Before | After |
+|---|---:|---:|
+| Indexing, documents/s (8 clients uploading 300 runbooks) | 19.3 | **40.0** (2.1×) |
+| Search, requests/s (20 users, 400 runbooks, hybrid + vector + keyword) | 168 | **187** (+11%) |
+| Search p50 | 110 ms | **98 ms** |
+
+- **Ingestion was opening a new Postgres connection for every step of every document.** Each Celery task started a new event loop, and so a new engine with no pool. Each worker process now keeps one loop and one pooled engine. It's rebuilt after a fork, because connections inherited across `fork()` must never be used.
+- **Search loaded what it didn't show and made extra round trips.** It fetched every result's embedding (parsed into Python lists) and the full text of each result's document. Those columns are now deferred. The vector and keyword candidates come back in one `UNION ALL` statement, still on their own indexes, and the request-id middleware is plain ASGI instead of `BaseHTTPMiddleware`. Ranking is unchanged: the retrieval evaluation passes as before.
+- **A bigger connection pool didn't help** on a 2-core machine. Postgres's CPU is the limit (about 13 ms per HNSW scan). The pool is configurable now anyway (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`).
+- **How it was measured.** Found with `py-spy` under load. Old and new code alternated on the same data, and the cold first run was set aside. One mistake along the way is written down too: a first comparison ran ingestion between the two search runs and showed a false 2× regression. [`loadtest/RESULTS.md`](loadtest/RESULTS.md) has the method, the profiles, every number, and the limits of a 2-vCPU machine.
+
+```bash
+# The API and worker for a load test: local embeddings, no model, never a paid API
+set EMBEDDING_PROVIDER=hashing
+set LLM_PROVIDER=none
+# (macOS/Linux: export ...) then start them as usual, and from backend/:
+uv run python ../loadtest/run.py setup --admin-token <ADMIN_TOKEN>
+uv run python ../loadtest/run.py search --users 20 --duration 60 --label before
+uv run python ../loadtest/run.py ingest --count 300 --users 8 --label before
+uv run python ../loadtest/run.py compare before after
+```
+
 ## The dashboard
 
 A Next.js 16 app in [`web/`](web/src/app/layout.tsx) for people on call:

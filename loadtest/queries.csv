@@ -1,0 +1,21 @@
+query,mode
+checkout 5xx rate above 5%,hybrid
+ERR_POOL_TIMEOUT connection pool exhausted,hybrid
+how do I roll back the payments-api deploy,vector
+kafka consumer lag,keyword
+redis memory above 90%,hybrid
+pods in CrashLoopBackOff after deploy,hybrid
+postgres replication lag,vector
+TLS certificate expires,keyword
+OOMKilled,keyword
+which team owns ledger,vector
+disk full on elasticsearch,hybrid
+SQLSTATE 53300 too many connections,keyword
+escalate search incident SEV1,hybrid
+LEADER_NOT_AVAILABLE kafka,keyword
+p99 latency gateway,hybrid
+scale out checkout and shed traffic,vector
+ECONNRESET after config push,hybrid
+vault certificate rotation,keyword
+notifications error budget burning,vector
+ERR_DEADLOCK orders,hybrid

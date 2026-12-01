@@ -1,0 +1,7 @@
+# Generated per run
+work/
+results/*.jtl
+report/
+# The load-test workspace's API key
+.state.json
+jmeter.log

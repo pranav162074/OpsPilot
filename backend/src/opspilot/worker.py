@@ -6,17 +6,18 @@ and the scheduler that re-sends lost tasks with:  celery -A opspilot.worker beat
 
 import asyncio
 import logging
+import os
+import threading
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 from celery import Celery, Task
-from celery.signals import setup_logging
+from celery.signals import setup_logging, worker_process_shutdown
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
 
 from opspilot import dead_letters
 from opspilot.agent.llm import build_chat_model
@@ -82,20 +83,64 @@ def _logging(**_: Any) -> None:
     configure_logging(get_settings().log_level)
 
 
-def _run[T](job: Callable[[async_sessionmaker[AsyncSession], Settings], Awaitable[T]]) -> T:
-    """Runs async database code from a (synchronous) Celery task."""
+class _Runtime:
+    """What tasks in one worker process (or thread) share: an event loop that outlives each
+    task, and a pooled database engine bound to it.
 
-    async def main() -> T:
-        settings = get_settings()
-        # NullPool: each task gets its own event loop, and pooled connections can't be
-        # shared between loops
-        engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    Each task used to start a new event loop and a new engine without a pool, so every
+    database session opened a fresh connection (TCP, TLS, authentication): three or four
+    per document. Load tests showed that as most of a document's indexing time. A loop that
+    lives as long as the process lets connections be pooled and reused.
+
+    Kept per thread and checked against the process id: a prefork worker's children each
+    build their own after the fork (a forked loop or connection must never be reused), and
+    a thread pool gives each thread its own loop, since a loop runs on one thread.
+    """
+
+    def __init__(self) -> None:
+        self.settings = get_settings()
+        self.runner = asyncio.Runner()
+        self.engine = create_async_engine(
+            self.settings.database_url,
+            pool_size=self.settings.worker_db_pool_size,
+            max_overflow=0,
+            pool_pre_ping=True,
+        )
+        self.sessionmaker = async_sessionmaker(self.engine, expire_on_commit=False)
+        self.pid = os.getpid()
+
+    def close(self) -> None:
         try:
-            return await job(async_sessionmaker(engine, expire_on_commit=False), settings)
+            self.runner.run(self.engine.dispose())
         finally:
-            await engine.dispose()
+            self.runner.close()
 
-    return asyncio.run(main())
+
+_local = threading.local()
+
+
+def _runtime() -> _Runtime:
+    current: _Runtime | None = getattr(_local, "runtime", None)
+    if current is None or current.pid != os.getpid():
+        current = _Runtime()
+        _local.runtime = current
+    return current
+
+
+@worker_process_shutdown.connect
+def _close_runtime(**_: Any) -> None:
+    current: _Runtime | None = getattr(_local, "runtime", None)
+    if current is not None and current.pid == os.getpid():
+        current.close()
+        _local.runtime = None
+
+
+def _run[T](
+    job: Callable[[async_sessionmaker[AsyncSession], Settings], Coroutine[Any, Any, T]],
+) -> T:
+    """Runs async database code from a (synchronous) Celery task, on this process's loop"""
+    runtime = _runtime()
+    return runtime.runner.run(job(runtime.sessionmaker, runtime.settings))
 
 
 @celery_app.task(name=INGEST_TASK, bind=True, max_retries=5)
