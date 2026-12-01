@@ -12,6 +12,12 @@ class Settings(BaseSettings):
 
     environment: Literal["development", "test", "production"] = "development"
     log_level: str = "INFO"
+    # Database connections per API process: pool_size kept open, max_overflow more under
+    # load. Mind Postgres' max_connections (100 by default) across all processes
+    db_pool_size: int = Field(default=10, ge=1, le=100)
+    db_max_overflow: int = Field(default=20, ge=0, le=200)
+    # Per worker process: a task uses one or two connections at a time
+    worker_db_pool_size: int = Field(default=2, ge=1, le=20)
 
     database_url: str = "postgresql+asyncpg://opspilot:opspilot@localhost:5433/opspilot"
     redis_url: str = "redis://localhost:6380/0"

@@ -1,0 +1,37 @@
+{
+  "scenario": "ingest",
+  "users": 8,
+  "count": 300,
+  "stats": {
+    "all": {
+      "requests": 300,
+      "throughput_per_s": 124.5,
+      "mean_ms": 40.6,
+      "p50_ms": 34.5,
+      "p95_ms": 86.0,
+      "p99_ms": 125.3,
+      "max_ms": 195.0,
+      "error_rate": 0.0
+    },
+    "upload document": {
+      "requests": 300,
+      "throughput_per_s": 124.5,
+      "mean_ms": 40.6,
+      "p50_ms": 34.5,
+      "p95_ms": 86.0,
+      "p99_ms": 125.3,
+      "max_ms": 195.0,
+      "error_rate": 0.0
+    }
+  },
+  "indexing": {
+    "documents": 300,
+    "chunks": 2413,
+    "failed": 0,
+    "upload_seconds": 5.2,
+    "seconds_until_all_indexed": 14.3,
+    "documents_per_s": 21.0,
+    "chunks_per_s": 168.9,
+    "waited_after_uploads_s": 9.1
+  }
+}
