@@ -194,7 +194,7 @@ jobs:
         run: |
           docker build -t opspilot-api:dev backend
           docker build -t opspilot-web:dev web
-          docker images opspilot-api:dev opspilot-web:dev
+          docker image ls --filter 'reference=opspilot-*'
 
       - name: Create a kind cluster
         uses: helm/kind-action@v1
