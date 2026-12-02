@@ -207,7 +207,21 @@ jobs:
           kubectl apply -k deploy/k8s/overlays/kind
           kubectl -n opspilot rollout status statefulset/postgres --timeout=180s
           kubectl -n opspilot rollout status deployment/redis --timeout=120s
-          kubectl -n opspilot wait --for=condition=complete job/opspilot-migrate --timeout=300s
+          # Complete, or failed: either ends the wait (a failed Job would otherwise wait out
+          # the whole timeout), and a failure shows why right here
+          if ! kubectl -n opspilot wait --for=condition=complete job/opspilot-migrate --timeout=300s; then
+            echo "::error::The migration Job didn't complete. Its pods, events and logs:"
+            kubectl -n opspilot describe job/opspilot-migrate | tail -25 || true
+            kubectl -n opspilot get pods -o wide || true
+            for pod in $(kubectl -n opspilot get pods -l job-name=opspilot-migrate -o name); do
+              echo "== $pod"
+              kubectl -n opspilot describe "$pod" | sed -n '/State:/,/Ready:/p;/Events:/,$p' || true
+              kubectl -n opspilot logs "$pod" --tail=80 || true
+              kubectl -n opspilot logs "$pod" --previous --tail=80 2>/dev/null || true
+            done
+            kubectl -n opspilot get events --sort-by=.lastTimestamp | tail -30 || true
+            exit 1
+          fi
           for d in opspilot-api opspilot-worker opspilot-beat opspilot-web; do
             kubectl -n opspilot rollout status deployment/$d --timeout=300s
           done
