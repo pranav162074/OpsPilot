@@ -237,11 +237,35 @@ jobs:
           kubectl -n opspilot port-forward svc/opspilot-api 8000:8000 > /tmp/pf-api.log 2>&1 &
           kubectl -n opspilot port-forward svc/opspilot-web 3100:3100 > /tmp/pf-web.log 2>&1 &
           sleep 3
-          python deploy/smoke.py \
+          if ! python deploy/smoke.py \
             --api http://localhost:8000 \
             --admin-token kind-admin-token-0123456789abcdef \
             --metrics-token kind-metrics-token-0123456789 \
-            --web http://localhost:3100
+            --web http://localhost:3100; then
+            # Everything needed to tell why, right under the failure
+            echo "::error::Smoke test failed. The pods, the worker, Redis and the queue:"
+            k="kubectl -n opspilot"
+            $k get pods -o wide || true
+            echo "== worker pod: state, restarts, events"
+            $k describe pod -l app.kubernetes.io/name=opspilot-worker \
+              | sed -n '/State:/,/Restart Count:/p;/Events:/,$p' || true
+            echo "== worker log"
+            $k logs deployment/opspilot-worker --tail=120 || true
+            echo "== worker log before its last restart (if any)"
+            $k logs deployment/opspilot-worker --previous --tail=60 2>/dev/null || true
+            echo "== Redis, from inside the worker (broker URL as the worker sees it)"
+            $k exec deployment/opspilot-worker -- python -c 'import os, redis; u = os.environ["CELERY_BROKER_URL"]; print(u, "->", redis.Redis.from_url(u, socket_timeout=5).ping())' || true
+            echo "== Celery ping, from inside the worker"
+            $k exec deployment/opspilot-worker -- sh -c 'celery --app=opspilot.worker inspect ping --timeout=10' || true
+            echo "== tasks waiting in the queue (Redis db 1, list 'celery')"
+            $k exec deployment/redis -- redis-cli -n 1 llen celery || true
+            echo "== API log"
+            $k logs deployment/opspilot-api --tail=40 || true
+            echo "== scheduler log"
+            $k logs deployment/opspilot-beat --tail=30 || true
+            $k get events --sort-by=.lastTimestamp | tail -25 || true
+            exit 1
+          fi
 
       - name: Every pod runs as non-root, read-only, with no capabilities
         run: |
