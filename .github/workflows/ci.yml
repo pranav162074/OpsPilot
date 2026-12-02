@@ -168,3 +168,127 @@ jobs:
           name: playwright-report
           path: web/playwright-report
           retention-days: 7
+
+  kubernetes:
+    name: Kubernetes (images, manifests, kind smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Validate the manifests against Kubernetes' schemas
+        run: |
+          pip install kubernetes-validate
+          for overlay in base overlays/kind; do
+            kubectl kustomize deploy/k8s/$overlay > /tmp/rendered.yaml
+            kubernetes-validate --strict --quiet -k 1.34 /tmp/rendered.yaml
+          done
+          # KEDA's ScaledObject is a custom resource: rendered, not schema-checked
+          kubectl kustomize deploy/k8s/overlays/keda > /dev/null
+          # The kind cluster can only run the images it was given: every container must use one
+          kubectl kustomize deploy/k8s/overlays/kind | grep -E '^\s+image:' | sort -u | tee /tmp/images
+          if grep -vE 'image: (opspilot-(api|web):dev|pgvector/pgvector:pg17|redis:7-alpine)$' /tmp/images; then
+            echo "::error::The kind overlay uses an image kind doesn't have (above)"; exit 1
+          fi
+
+      - name: Build the images
+        run: |
+          docker build -t opspilot-api:dev backend
+          docker build -t opspilot-web:dev web
+          docker image ls --filter 'reference=opspilot-*'
+
+      - name: Create a kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: opspilot
+
+      - name: Deploy
+        run: |
+          kind load docker-image opspilot-api:dev opspilot-web:dev --name opspilot
+          kubectl apply -k deploy/k8s/overlays/kind
+          kubectl -n opspilot rollout status statefulset/postgres --timeout=180s
+          kubectl -n opspilot rollout status deployment/redis --timeout=120s
+          # Complete, or failed: either ends the wait (a failed Job would otherwise wait out
+          # the whole timeout), and a failure shows why right here
+          if ! kubectl -n opspilot wait --for=condition=complete job/opspilot-migrate --timeout=300s; then
+            echo "::error::The migration Job didn't complete. Its pods, events and logs:"
+            kubectl -n opspilot describe job/opspilot-migrate | tail -25 || true
+            kubectl -n opspilot get pods -o wide || true
+            for pod in $(kubectl -n opspilot get pods -l job-name=opspilot-migrate -o name); do
+              echo "== $pod"
+              kubectl -n opspilot describe "$pod" | sed -n '/State:/,/Ready:/p;/Events:/,$p' || true
+              kubectl -n opspilot logs "$pod" --tail=80 || true
+              kubectl -n opspilot logs "$pod" --previous --tail=80 2>/dev/null || true
+            done
+            kubectl -n opspilot get events --sort-by=.lastTimestamp | tail -30 || true
+            exit 1
+          fi
+          for d in opspilot-api opspilot-worker opspilot-beat opspilot-web; do
+            kubectl -n opspilot rollout status deployment/$d --timeout=300s
+          done
+          kubectl -n opspilot get pods,svc,hpa,pdb,networkpolicy
+
+      - name: Smoke test (upload, index on a worker, search, metrics, dashboard)
+        run: |
+          kubectl -n opspilot port-forward svc/opspilot-api 8000:8000 > /tmp/pf-api.log 2>&1 &
+          kubectl -n opspilot port-forward svc/opspilot-web 3100:3100 > /tmp/pf-web.log 2>&1 &
+          sleep 3
+          if ! python deploy/smoke.py \
+            --api http://localhost:8000 \
+            --admin-token kind-admin-token-0123456789abcdef \
+            --metrics-token kind-metrics-token-0123456789 \
+            --web http://localhost:3100; then
+            # Everything needed to tell why, right under the failure
+            echo "::error::Smoke test failed. The pods, the worker, Redis and the queue:"
+            k="kubectl -n opspilot"
+            $k get pods -o wide || true
+            echo "== worker pod: state, restarts, events"
+            $k describe pod -l app.kubernetes.io/name=opspilot-worker \
+              | sed -n '/State:/,/Restart Count:/p;/Events:/,$p' || true
+            echo "== worker log"
+            $k logs deployment/opspilot-worker --tail=120 || true
+            echo "== worker log before its last restart (if any)"
+            $k logs deployment/opspilot-worker --previous --tail=60 2>/dev/null || true
+            echo "== Redis, from inside the worker (broker URL as the worker sees it)"
+            $k exec deployment/opspilot-worker -- python -c 'import os, redis; u = os.environ["CELERY_BROKER_URL"]; print(u, "->", redis.Redis.from_url(u, socket_timeout=5).ping())' || true
+            echo "== Celery ping, from inside the worker"
+            $k exec deployment/opspilot-worker -- sh -c 'celery --app=opspilot.worker inspect ping --timeout=10' || true
+            echo "== tasks waiting in the queue (Redis db 1, list 'celery')"
+            $k exec deployment/redis -- redis-cli -n 1 llen celery || true
+            echo "== API log"
+            $k logs deployment/opspilot-api --tail=40 || true
+            echo "== scheduler log"
+            $k logs deployment/opspilot-beat --tail=30 || true
+            $k get events --sort-by=.lastTimestamp | tail -25 || true
+            exit 1
+          fi
+
+      - name: Every pod runs as non-root, read-only, with no capabilities
+        run: |
+          kubectl -n opspilot get pods -l app.kubernetes.io/part-of=opspilot -o json | python -c '
+          import json, sys
+          bad = []
+          for pod in json.load(sys.stdin)["items"]:
+              ps = pod["spec"].get("securityContext", {})
+              for c in pod["spec"]["containers"]:
+                  sc = c.get("securityContext", {})
+                  if not ps.get("runAsNonRoot") or not sc.get("readOnlyRootFilesystem") \
+                     or sc.get("allowPrivilegeEscalation", True) or sc.get("capabilities", {}).get("drop") != ["ALL"]:
+                      bad.append(pod["metadata"]["name"] + "/" + c["name"])
+          print("not locked down:", bad) if bad else print("all locked down")
+          sys.exit(1 if bad else 0)'
+
+      - name: Show what went wrong
+        if: failure()
+        run: |
+          kubectl -n opspilot get pods -o wide || true
+          kubectl -n opspilot describe pods || true
+          kubectl -n opspilot get events --sort-by=.lastTimestamp | tail -40 || true
+          for d in opspilot-api opspilot-worker opspilot-beat opspilot-web; do
+            echo "== $d"; kubectl -n opspilot logs deployment/$d --tail=80 || true
+          done
+          kubectl -n opspilot logs job/opspilot-migrate --tail=80 || true

@@ -1,0 +1,20 @@
+# Settings that aren't secret. Secrets (DATABASE_URL, REDIS_URL, CELERY_BROKER_URL,
+# ADMIN_TOKEN, METRICS_TOKEN, INTEGRATIONS_KEY, GEMINI_API_KEY) come from the
+# opspilot-secrets Secret, which an overlay or your secret manager provides; never this repo.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opspilot-config
+data:
+  ENVIRONMENT: production
+  LOG_LEVEL: INFO
+  EMBEDDING_PROVIDER: gemini
+  LLM_PROVIDER: gemini
+  DB_POOL_SIZE: "10"
+  DB_MAX_OVERFLOW: "10"
+  WORKER_DB_POOL_SIZE: "2"
+  WORKER_METRICS_PORT: "9101"
+  # The worker's metrics server must be reachable from Prometheus in the cluster
+  WORKER_METRICS_HOST: 0.0.0.0
+  OTEL_SERVICE_NAME: opspilot
+  TRACING_SAMPLE_RATIO: "0.2"

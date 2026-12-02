@@ -1,0 +1,32 @@
+# OpsPilot on Kubernetes: the parts every environment shares. An overlay adds the
+# namespace, the images, the secret, and where Postgres and Redis come from (see
+# overlays/kind for a complete local cluster, and README "Kubernetes").
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: opspilot
+    includeSelectors: false
+    # On pods too: the network policies (and overlays) select OpsPilot's pods by it
+    includeTemplates: true
+
+resources:
+  - serviceaccount.yaml
+  - config.yaml
+  - migrate.yaml
+  - api.yaml
+  - worker.yaml
+  - beat.yaml
+  - web.yaml
+  - autoscaling.yaml
+  - disruption.yaml
+  - networkpolicy.yaml
+
+images:
+  - name: opspilot-api
+    newName: ghcr.io/pranav162074/opspilot-api
+    newTag: latest
+  - name: opspilot-web
+    newName: ghcr.io/pranav162074/opspilot-web
+    newTag: latest

@@ -1,0 +1,27 @@
+# Workers scaled on the queue instead of CPU, with KEDA (https://keda.sh, installed in the
+# cluster). CPU is a late signal for this work: an indexing burst waits in the queue before
+# any worker gets busy, and a worker waiting on the model API is idle on CPU while tasks
+# pile up. KEDA reads the length of Celery's Redis list and scales workers to it; it
+# replaces the worker's CPU autoscaler (two controllers on one Deployment would fight).
+#
+#   kubectl apply -k deploy/k8s/overlays/keda   (after setting your image tags and Redis)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: opspilot
+
+resources:
+  - ../../base
+  - scaledobject.yaml
+
+patches:
+  - target: { kind: ConfigMap, name: opspilot-config }
+    patch: |-
+      - { op: add, path: /data/CELERY_REDIS_ADDRESS, value: "redis:6379" }
+  - target: { kind: HorizontalPodAutoscaler, name: opspilot-worker }
+    patch: |-
+      $patch: delete
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata:
+        name: opspilot-worker

@@ -25,6 +25,8 @@ const securityHeaders = [
 ];
 
 const config: NextConfig = {
+  // A self-contained server with only the files it needs: what the container image ships
+  output: "standalone",
   poweredByHeader: false,
   reactStrictMode: true,
   async headers() {
