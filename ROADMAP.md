@@ -36,8 +36,8 @@ The plan OpsPilot is built against: one branch at a time, each with tests, a pul
 |---|---|---|
 | 12 | `feat/observability`: OpenTelemetry traces, Prometheus metrics (latency, tokens, cost, retrieval hit rate), Grafana dashboards in code | ✅ |
 | 13 | `feat/web-ui`: Next.js dashboard (streamed chat, incident view, citations) with Playwright tests | ✅ |
-| 14 | `perf/load-testing`: JMeter tests for ingestion and querying, optimisations with before/after numbers | 🔨 |
-| 15 | `feat/kubernetes`: multi-stage images, manifests, worker autoscaling, kind smoke test in CI | ⬜ |
+| 14 | `perf/load-testing`: JMeter tests for ingestion and querying, optimisations with before/after numbers | ✅ |
+| 15 | `feat/kubernetes`: multi-stage images, manifests, worker autoscaling, kind smoke test in CI | 🔨 |
 | 16 | `feat/aws-terraform`: VPC, compute, S3, ECR, IAM, secrets; deploys via GitHub OIDC; teardown script | ⬜ |
 | 17 | `docs/results`: architecture diagram, results tables, demo video, final resume bullets | ⬜ |
 
@@ -49,8 +49,9 @@ The plan OpsPilot is built against: one branch at a time, each with tests, a pul
 4. ✅ **`feat/sources-storage`.** The rest of #3–#4: GitHub connector, S3/MinIO storage, dead-letter queue, code chunking.
 5. ✅ **#12 `feat/observability`.** Prometheus metrics for the API, the model, the agent, retrieval and the worker; OpenTelemetry traces from request to worker; the Grafana dashboard and alert rules as code, checked in CI.
 6. ✅ **#13 `feat/web-ui`.** The Next.js dashboard: streamed investigations, incidents with their answers and timelines, approving proposed actions; Playwright tests in CI.
-7. 🔨 **#14 `perf/load-testing`.** JMeter plans for search and ingestion, profiling under load, and fixes measured before and after: indexing 2× faster, search +11%.
-8. Then #15 → #17 as planned.
+7. ✅ **#14 `perf/load-testing`.** JMeter plans for search and ingestion, profiling under load, and fixes measured before and after: indexing 2× faster, search +11%.
+8. 🔨 **#15 `feat/kubernetes`.** Images for the API/worker and the dashboard, Kustomize manifests (autoscaling on CPU, or on the queue with KEDA; disruption budgets; network policies; restricted pod security), and a kind cluster in CI with an end-to-end smoke test.
+9. Then #16 → #17 as planned.
 
 ## Ground rules
 

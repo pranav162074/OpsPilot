@@ -1,0 +1,57 @@
+# A complete OpsPilot in a local kind cluster: the base, plus Postgres (pgvector) and Redis
+# in the cluster, development secrets, one replica of everything, local images, and local
+# embeddings (no API keys, nothing paid). What CI's smoke test deploys:
+#
+#   kind create cluster --name opspilot
+#   docker build -t opspilot-api:dev backend && docker build -t opspilot-web:dev web
+#   kind load docker-image opspilot-api:dev opspilot-web:dev --name opspilot
+#   kubectl apply -k deploy/k8s/overlays/kind
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: opspilot
+
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - redis.yaml
+
+images:
+  - name: opspilot-api
+    newName: opspilot-api
+    newTag: dev
+  - name: opspilot-web
+    newName: opspilot-web
+    newTag: dev
+
+# Development values only. A real environment creates opspilot-secrets from its secret
+# manager (see README "Kubernetes"); this file would be the wrong place for real ones
+secretGenerator:
+  - name: opspilot-secrets
+    literals:
+      - DATABASE_URL=postgresql+asyncpg://opspilot:opspilot@postgres:5432/opspilot
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - ADMIN_TOKEN=kind-admin-token-0123456789abcdef
+      - METRICS_TOKEN=kind-metrics-token-0123456789
+      - GEMINI_API_KEY=
+
+patches:
+  # Local embeddings and no model: the cluster runs without keys, and never calls a paid API
+  - target: { kind: ConfigMap, name: opspilot-config }
+    patch: |-
+      - { op: replace, path: /data/EMBEDDING_PROVIDER, value: hashing }
+      - { op: replace, path: /data/LLM_PROVIDER, value: none }
+      - { op: replace, path: /data/TRACING_SAMPLE_RATIO, value: "0" }
+  # One of each fits a laptop or a CI runner; the autoscalers may add more
+  - target: { kind: Deployment, name: "opspilot-(api|worker|web)" }
+    patch: |-
+      - { op: replace, path: /spec/replicas, value: 1 }
+  - target: { kind: HorizontalPodAutoscaler }
+    patch: |-
+      - { op: replace, path: /spec/minReplicas, value: 1 }
+  # Smaller requests, so everything schedules on one small node
+  - target: { kind: Deployment, name: "opspilot-(api|worker)" }
+    patch: |-
+      - { op: replace, path: /spec/template/spec/containers/0/resources/requests/cpu, value: 100m }

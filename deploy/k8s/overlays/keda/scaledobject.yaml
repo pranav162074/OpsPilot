@@ -1,0 +1,21 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: opspilot-worker
+spec:
+  scaleTargetRef:
+    name: opspilot-worker
+  minReplicaCount: 1
+  maxReplicaCount: 20
+  # Waits this long after the queue empties before scaling down
+  cooldownPeriod: 300
+  pollingInterval: 15
+  triggers:
+    - type: redis
+      metadata:
+        # Celery's default queue is a Redis list named "celery", in the broker's database
+        listName: celery
+        # Tasks waiting per worker before another is added
+        listLength: "10"
+        databaseIndex: "1"
+        addressFromEnv: CELERY_REDIS_ADDRESS

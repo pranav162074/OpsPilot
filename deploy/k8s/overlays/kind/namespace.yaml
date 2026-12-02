@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: opspilot
+  labels:
+    # OpsPilot's own pods meet the "restricted" Pod Security Standard (non-root, read-only
+    # root filesystem, no capabilities, seccomp). The local Postgres and Redis here don't,
+    # so this overlay warns rather than enforces; a namespace with only OpsPilot can enforce
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

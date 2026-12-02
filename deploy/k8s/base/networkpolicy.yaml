@@ -1,0 +1,71 @@
+# Who may connect to what, inside the namespace. Nothing accepts connections except:
+# - the dashboard, from anywhere (it's the front door, behind your ingress)
+# - the API, from the dashboard, from your ingress controller (namespace label
+#   opspilot.io/ingress: "true"), and from monitoring (opspilot.io/monitoring: "true")
+# - worker metrics, from monitoring
+# The API also takes Alertmanager webhooks: label its namespace opspilot.io/alerts: "true".
+# Outbound traffic isn't restricted: the model API, GitHub and telemetry sources are on the
+# internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: opspilot-default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: opspilot-web
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: opspilot-web
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - { port: 3100 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: opspilot-api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: opspilot-api
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: opspilot-web
+        - namespaceSelector:
+            matchLabels:
+              opspilot.io/ingress: "true"
+        - namespaceSelector:
+            matchLabels:
+              opspilot.io/monitoring: "true"
+        - namespaceSelector:
+            matchLabels:
+              opspilot.io/alerts: "true"
+      ports:
+        - { port: 8000 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: opspilot-worker-metrics
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: opspilot-worker
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              opspilot.io/monitoring: "true"
+      ports:
+        - { port: 9101 }

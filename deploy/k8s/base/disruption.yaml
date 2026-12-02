@@ -1,0 +1,31 @@
+# A node drain (an upgrade, autoscaler scale-down) never takes the last API pod, worker or
+# dashboard pod at once
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: opspilot-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: opspilot-api
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: opspilot-worker
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: opspilot-worker
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: opspilot-web
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: opspilot-web

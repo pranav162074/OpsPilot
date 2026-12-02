@@ -1,0 +1,80 @@
+# Celery workers: indexing, syncing sources, background investigations. Tasks are
+# acknowledged late (opspilot/worker.py), so a worker killed mid-task has its task
+# redelivered; on a normal stop (SIGTERM) Celery finishes what it's running first, which
+# the long grace period allows.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opspilot-worker
+  labels:
+    app.kubernetes.io/name: opspilot-worker
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: opspilot-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: opspilot-worker
+        app.kubernetes.io/component: worker
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9101"
+    spec:
+      serviceAccountName: opspilot
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 300
+      containers:
+        - name: worker
+          image: opspilot-api
+          args:
+            - celery
+            - --app=opspilot.worker
+            - worker
+            - --loglevel=INFO
+            # Two processes per pod: scale with pods (the HPA), not with processes
+            - --concurrency=2
+          ports:
+            - { name: metrics, containerPort: 9101 }
+          envFrom:
+            - configMapRef:
+                name: opspilot-config
+            - secretRef:
+                name: opspilot-secrets
+          env:
+            # The prefork children write their metrics here, and the worker's metrics server
+            # adds them up. Its own empty volume: it must exist, and start empty
+            - { name: PROMETHEUS_MULTIPROC_DIR, value: /var/run/prometheus }
+          # Alive while it answers a ping through the broker (so a worker that lost Redis
+          # for good is restarted). Rare and patient: a busy worker answers between tasks
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "celery --app=opspilot.worker inspect ping --destination=celery@$HOSTNAME --timeout=10"]
+            initialDelaySeconds: 60
+            periodSeconds: 120
+            timeoutSeconds: 30
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: prometheus, mountPath: /var/run/prometheus }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: prometheus, emptyDir: {} }

@@ -1,0 +1,50 @@
+# Database migrations, as a Job: run (and wait for) it before rolling out a new version.
+# A Job's pod template can't change, so delete the finished Job before applying a new one:
+#   kubectl -n opspilot delete job opspilot-migrate --ignore-not-found
+#   kubectl -n opspilot apply -k deploy/k8s/overlays/<env>
+#   kubectl -n opspilot wait --for=condition=complete job/opspilot-migrate --timeout=300s
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: opspilot-migrate
+  labels:
+    app.kubernetes.io/name: opspilot-migrate
+    app.kubernetes.io/component: migrations
+spec:
+  backoffLimit: 4
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: opspilot-migrate
+    spec:
+      serviceAccountName: opspilot
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: opspilot-api
+          command: ["alembic", "upgrade", "head"]
+          envFrom:
+            - configMapRef:
+                name: opspilot-config
+            - secretRef:
+                name: opspilot-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }

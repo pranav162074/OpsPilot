@@ -572,6 +572,57 @@ npx playwright install chromium    # once
 npm run e2e
 ```
 
+## Kubernetes
+
+Container images and manifests for running OpsPilot on Kubernetes ([`deploy/`](deploy/k8s/base/kustomization.yaml)). CI deploys it to a real cluster on every push and runs a smoke test.
+
+**Images.**
+- **`backend/Dockerfile`: API, worker and scheduler.** One image, three commands. Dependencies are installed with `uv` from the lock file in a builder stage, so that layer is reused until `uv.lock` changes. The runtime gets only the virtualenv, the source and the migrations, with bytecode precompiled. It runs as user 10001 and needs no writable filesystem except `/tmp`. Add the cross-encoder with `--build-arg EXTRAS=rerank`.
+- **`web/Dockerfile`: the dashboard.** Next.js `standalone` output, so the runtime holds only the server files Next traced as needed. Also non-root and read-only. `OPSPILOT_API_URL` is read at runtime, so one image serves any cluster.
+
+**Manifests** (Kustomize: `deploy/k8s/base` plus overlays):
+
+| | |
+|---|---|
+| API | 2+ replicas behind a Service; rolling updates that never drop below the replica count; readiness on `/health/ready` (Postgres and Redis), liveness on `/health/live`; a `preStop` pause so the Service stops routing before the server stops, and 45 s for open investigation streams to finish |
+| Worker | Celery, 2 processes per pod, scaled by pods. Tasks are acknowledged late, so a killed worker's task is redelivered, and a 300 s grace period lets a stopping worker finish what it's running. Liveness pings it through the broker. Metrics from its processes are combined through a per-pod volume |
+| Scheduler | Celery beat, exactly one: `Recreate`, so a rollout never runs two (which would schedule everything twice) |
+| Migrations | A Job (`alembic upgrade head`) run before each rollout |
+| Autoscaling | CPU HPAs for the API (2–10) and workers (2–20, quick up, slow down). `overlays/keda` scales workers on **Celery's queue length** instead (with KEDA): CPU is a late signal for work waiting in a queue, and a worker waiting on the model API is idle on CPU while tasks pile up |
+| Disruptions | PodDisruptionBudgets: a node drain never takes the last pod of anything |
+| Network | Default deny. The dashboard is the front door; the API accepts the dashboard, your ingress controller, monitoring and Alertmanager (namespace labels); worker metrics only monitoring |
+| Security | Every OpsPilot pod: non-root, read-only root filesystem, all capabilities dropped, no privilege escalation, seccomp `RuntimeDefault`, no service-account token. That's the "restricted" Pod Security Standard, checked in CI on the running pods |
+
+Secrets (`DATABASE_URL`, `REDIS_URL`, `CELERY_BROKER_URL`, `ADMIN_TOKEN`, `METRICS_TOKEN`, `INTEGRATIONS_KEY`, `GEMINI_API_KEY`) come from a Secret named `opspilot-secrets`, created from your secret manager, never from this repo:
+
+```bash
+kubectl -n opspilot create secret generic opspilot-secrets --from-env-file=prod.env
+```
+
+**Locally, and in CI** ([`overlays/kind`](deploy/k8s/overlays/kind/kustomization.yaml)): the base plus Postgres (pgvector) and Redis in the cluster, development secrets, one replica of each, local embeddings and no model. It needs no keys and never calls a paid API.
+
+```bash
+kind create cluster --name opspilot
+docker build -t opspilot-api:dev backend
+docker build -t opspilot-web:dev web
+kind load docker-image opspilot-api:dev opspilot-web:dev --name opspilot
+kubectl apply -k deploy/k8s/overlays/kind
+kubectl -n opspilot wait --for=condition=complete job/opspilot-migrate --timeout=300s
+kubectl -n opspilot port-forward svc/opspilot-api 8000:8000
+python deploy/smoke.py --api http://localhost:8000 --admin-token kind-admin-token-0123456789abcdef
+```
+
+**The CI job** (`kubernetes` in [`ci.yml`](.github/workflows/ci.yml)):
+1. Validates every manifest against Kubernetes 1.34's schemas (strict: unknown fields fail).
+2. Builds both images.
+3. Deploys to a kind cluster, waits for the migration Job and every rollout.
+4. Runs [`deploy/smoke.py`](deploy/smoke.py): create a workspace, upload a runbook, **wait for a worker pod to index it**, find it by keyword and hybrid search, check `/metrics` needs its token, and load the dashboard's sign-in page.
+5. Checks every running OpsPilot pod is locked down.
+
+On failure it prints pods, events and logs.
+
+The images, the smoke test, the worker's metrics and liveness command, and the scheduler were run here as they run in the cluster: as user 10001, read-only, against Postgres and Redis. The manifests were validated against Kubernetes 1.34 and 1.37 schemas. The cluster itself runs in CI. kind couldn't start pods in the sandbox this was built in (no nested containers), so the first CI run is the cluster's first real test.
+
 ## Checks
 
 From `backend/`, the same checks CI runs on every pull request:
