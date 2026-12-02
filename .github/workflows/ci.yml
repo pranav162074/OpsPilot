@@ -189,6 +189,11 @@ jobs:
           done
           # KEDA's ScaledObject is a custom resource: rendered, not schema-checked
           kubectl kustomize deploy/k8s/overlays/keda > /dev/null
+          # The kind cluster can only run the images it was given: every container must use one
+          kubectl kustomize deploy/k8s/overlays/kind | grep -E '^\s+image:' | sort -u | tee /tmp/images
+          if grep -vE 'image: (opspilot-(api|web):dev|pgvector/pgvector:pg17|redis:7-alpine)$' /tmp/images; then
+            echo "::error::The kind overlay uses an image kind doesn't have (above)"; exit 1
+          fi
 
       - name: Build the images
         run: |

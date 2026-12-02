@@ -17,11 +17,13 @@ resources:
   - postgres.yaml
   - redis.yaml
 
+# Matched by the name the base gives them (a rule naming plain "opspilot-api" would match
+# nothing, because the base has already renamed it), swapped for the images kind loaded
 images:
-  - name: opspilot-api
+  - name: ghcr.io/pranav162074/opspilot-api
     newName: opspilot-api
     newTag: dev
-  - name: opspilot-web
+  - name: ghcr.io/pranav162074/opspilot-web
     newName: opspilot-web
     newTag: dev
 
