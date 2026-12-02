@@ -34,6 +34,37 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 300
+      # Start Celery only once Redis answers. A worker whose first connection is refused
+      # and then retried can come up "ready" yet never take a task or answer a ping
+      # (celery/celery#8990): seen in this repo's kind smoke test, where Redis starts
+      # alongside the worker. Waiting here keeps the worker off that path
+      initContainers:
+        - name: wait-for-redis
+          image: opspilot-api
+          command:
+            - python
+            - -c
+            - |
+              import os, time, redis
+              url = os.environ["CELERY_BROKER_URL"]
+              while True:
+                  try:
+                      redis.Redis.from_url(url, socket_connect_timeout=2, socket_timeout=2).ping()
+                      break
+                  except redis.RedisError as exc:
+                      print("waiting for Redis:", exc, flush=True)
+                      time.sleep(2)
+          envFrom:
+            - secretRef:
+                name: opspilot-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 128Mi }
       containers:
         - name: worker
           image: opspilot-api
@@ -44,6 +75,11 @@ spec:
             - --loglevel=INFO
             # Two processes per pod: scale with pods (the HPA), not with processes
             - --concurrency=2
+            # Workers here never talk to each other (no remote control between them, no
+            # task revocation broadcast): mingle and gossip add nothing, and are where the
+            # bug above reportedly hides (celery/celery discussion #7276)
+            - --without-mingle
+            - --without-gossip
           ports:
             - { name: metrics, containerPort: 9101 }
           envFrom:
@@ -55,15 +91,17 @@ spec:
             # The prefork children write their metrics here, and the worker's metrics server
             # adds them up. Its own empty volume: it must exist, and start empty
             - { name: PROMETHEUS_MULTIPROC_DIR, value: /var/run/prometheus }
-          # Alive while it answers a ping through the broker (so a worker that lost Redis
-          # for good is restarted). Rare and patient: a busy worker answers between tasks
+          # Alive while it answers a ping through the broker, so a worker that stopped
+          # consuming (lost Redis, or the bug above after a Redis restart) is restarted
+          # within about two minutes. The main process answers even while both children
+          # are busy with long tasks
           livenessProbe:
             exec:
               command: ["sh", "-c", "celery --app=opspilot.worker inspect ping --destination=celery@$HOSTNAME --timeout=10"]
-            initialDelaySeconds: 60
-            periodSeconds: 120
+            initialDelaySeconds: 30
+            periodSeconds: 45
             timeoutSeconds: 30
-            failureThreshold: 3
+            failureThreshold: 2
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

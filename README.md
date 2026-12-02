@@ -585,7 +585,7 @@ Container images and manifests for running OpsPilot on Kubernetes ([`deploy/`](d
 | | |
 |---|---|
 | API | 2+ replicas behind a Service; rolling updates that never drop below the replica count; readiness on `/health/ready` (Postgres and Redis), liveness on `/health/live`; a `preStop` pause so the Service stops routing before the server stops, and 45 s for open investigation streams to finish |
-| Worker | Celery, 2 processes per pod, scaled by pods. Tasks are acknowledged late, so a killed worker's task is redelivered, and a 300 s grace period lets a stopping worker finish what it's running. Liveness pings it through the broker. Metrics from its processes are combined through a per-pod volume |
+| Worker | Celery, 2 processes per pod, scaled by pods. Tasks are acknowledged late, so a killed worker's task is redelivered, and a 300 s grace period lets a stopping worker finish what it's running. It starts only once Redis answers, and runs without mingle and gossip: a worker whose first connection to Redis was refused could come up "ready" and never take a task ([celery#8990](https://github.com/celery/celery/issues/8990)), which the first CI runs caught. Liveness pings it through the broker every 45 s, so a worker that stops consuming is restarted within about two minutes. Metrics from its processes are combined through a per-pod volume |
 | Scheduler | Celery beat, exactly one: `Recreate`, so a rollout never runs two (which would schedule everything twice) |
 | Migrations | A Job (`alembic upgrade head`) run before each rollout |
 | Autoscaling | CPU HPAs for the API (2–10) and workers (2–20, quick up, slow down). `overlays/keda` scales workers on **Celery's queue length** instead (with KEDA): CPU is a late signal for work waiting in a queue, and a worker waiting on the model API is idle on CPU while tasks pile up |
@@ -621,7 +621,7 @@ python deploy/smoke.py --api http://localhost:8000 --admin-token kind-admin-toke
 
 On failure it prints pods, events and logs.
 
-The images, the smoke test, the worker's metrics and liveness command, and the scheduler were run here as they run in the cluster: as user 10001, read-only, against Postgres and Redis. The manifests were validated against Kubernetes 1.34 and 1.37 schemas. The cluster itself runs in CI. kind couldn't start pods in the sandbox this was built in (no nested containers), so the first CI run is the cluster's first real test.
+The images, the smoke test, the worker's metrics and liveness command, and the scheduler were run here as they run in the cluster: as user 10001, read-only, against Postgres and Redis. The manifests were validated against Kubernetes 1.34 and 1.37 schemas. The cluster itself runs in CI. kind couldn't start pods in the sandbox this was built in (no nested containers), so CI is where the cluster is tested. Its first runs found two bugs this way: the kind overlay pointing at the wrong image names, and the worker startup race above.
 
 ## Checks
 
