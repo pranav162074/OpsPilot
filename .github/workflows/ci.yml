@@ -183,7 +183,7 @@ jobs:
       - name: Validate the manifests against Kubernetes' schemas
         run: |
           pip install kubernetes-validate
-          for overlay in base overlays/kind; do
+          for overlay in base overlays/kind overlays/aws; do
             kubectl kustomize deploy/k8s/$overlay > /tmp/rendered.yaml
             kubernetes-validate --strict --quiet -k 1.34 /tmp/rendered.yaml
           done
@@ -292,3 +292,39 @@ jobs:
             echo "== $d"; kubectl -n opspilot logs deployment/$d --tail=80 || true
           done
           kubectl -n opspilot logs job/opspilot-migrate --tail=80 || true
+
+  aws:
+    name: AWS (Terraform, deploy script)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: deploy/aws
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+
+      - name: Format
+        run: terraform -chdir=terraform fmt -check -recursive
+
+      - name: Validate
+        run: |
+          terraform -chdir=terraform init -backend=false -input=false
+          terraform -chdir=terraform validate
+
+      # Plans and applies against a mock AWS (no account, nothing created) and checks the
+      # security properties: private database, port 80 only, IMDSv2, the deploy role
+      # trusting one repository and environment and reaching no secrets...
+      - name: Terraform tests
+        run: terraform -chdir=terraform test
+
+      - name: Shell scripts
+        run: shellcheck ./*.sh instance/*.sh terraform/user_data.sh
+
+      # deploy.sh against fake aws, kubectl and instance metadata, with the real kustomize
+      - name: Deploy script
+        run: python3 instance/test_deploy.py
+

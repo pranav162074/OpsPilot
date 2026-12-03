@@ -15,7 +15,9 @@ resources:
   - namespace.yaml
   - ../../base
   - postgres.yaml
-  - redis.yaml
+
+components:
+  - ../../components/redis
 
 # Matched by the name the base gives them (a rule naming plain "opspilot-api" would match
 # nothing, because the base has already renamed it), swapped for the images kind loaded

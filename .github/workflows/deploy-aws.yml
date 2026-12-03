@@ -1,0 +1,110 @@
+# Deploys to the AWS demo environment (deploy/aws). Off until it exists: set it up with
+# Terraform, then add the repository variables it prints (README "AWS"). Runs on every push
+# to main once AWS_DEPLOY_ROLE_ARN is set, or by hand from the Actions tab.
+#
+# No AWS keys are stored in GitHub. The job asks GitHub for a signed token (OIDC) and trades
+# it for an hour of a role that can only push these images, upload a release bundle and run
+# the deploy script on the one machine. Only jobs in the "aws" environment can assume it, so
+# the environment's protection rules decide who deploys.
+name: Deploy to AWS
+
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", "web/**", "deploy/**", ".github/workflows/deploy-aws.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write # the OIDC token
+  contents: read
+
+# One deploy at a time; a newer push waits rather than racing the one running
+concurrency:
+  group: deploy-aws
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, push and deploy
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: aws
+    timeout-minutes: 30
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Assume the deploy role (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: opspilot-deploy-${{ github.run_id }}
+
+      - name: Log in to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push the images
+        run: |
+          # Tagged with the commit: the repositories refuse to overwrite a tag, so a tag
+          # always means one build. A re-run of the same commit reuses what's there
+          for image in api:backend web:web; do
+            repo_var="OPSPILOT_${image%%:*}_REPO"; repo_var=${repo_var^^}
+            repo=${!repo_var}
+            if aws ecr describe-images --repository-name "${repo##*/}" \
+                 --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+              echo "$repo:$TAG already pushed"
+              continue
+            fi
+            docker build -t "$repo:$TAG" "${image##*:}"
+            docker push "$repo:$TAG"
+          done
+        env:
+          OPSPILOT_API_REPO: ${{ vars.OPSPILOT_API_REPO }}
+          OPSPILOT_WEB_REPO: ${{ vars.OPSPILOT_WEB_REPO }}
+
+      - name: Upload the release bundle
+        run: |
+          # deploy/ is everything the machine needs: the manifests, the deploy script and
+          # the smoke test
+          tar czf release.tgz deploy
+          aws s3 cp release.tgz "s3://${{ vars.OPSPILOT_DEPLOY_BUCKET }}/releases/$TAG.tgz"
+
+      - name: Deploy on the machine
+        run: |
+          bundle="s3://${{ vars.OPSPILOT_DEPLOY_BUCKET }}/releases/$TAG.tgz"
+          dir="/opt/opspilot/releases/$TAG"
+          # The script's whole run may take a while (first pulls, migration): 25 minutes
+          params=$(jq -nc --arg b "$bundle" --arg d "$dir" --arg t "$TAG" '{
+            executionTimeout: ["1500"],
+            commands: [
+              "set -eu",
+              "rm -rf \($d) && mkdir -p \($d)",
+              "aws s3 cp \($b) /tmp/release-\($t).tgz",
+              "tar xzf /tmp/release-\($t).tgz -C \($d) && rm /tmp/release-\($t).tgz",
+              "bash \($d)/deploy/aws/instance/deploy.sh \($t)"
+            ]}')
+          id=$(aws ssm send-command \
+            --instance-ids "${{ vars.OPSPILOT_INSTANCE_ID }}" \
+            --document-name AWS-RunShellScript \
+            --comment "OpsPilot $TAG" \
+            --parameters "$params" \
+            --query Command.CommandId --output text)
+          echo "SSM command $id"
+          # Follow it to the end, then show what it printed
+          status=Pending
+          for _ in $(seq 1 150); do
+            sleep 10
+            status=$(aws ssm get-command-invocation --command-id "$id" \
+              --instance-id "${{ vars.OPSPILOT_INSTANCE_ID }}" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$status" in Pending|InProgress|Delayed) continue ;; *) break ;; esac
+          done
+          aws ssm get-command-invocation --command-id "$id" \
+            --instance-id "${{ vars.OPSPILOT_INSTANCE_ID }}" \
+            --query '[StandardOutputContent, StandardErrorContent]' --output text || true
+          echo "Status: $status"
+          [ "$status" = Success ]

@@ -1,0 +1,7 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+# Your own values (allowed_cidrs, budget_email): copy terraform.tfvars.example
+terraform.tfvars
+*.auto.tfvars

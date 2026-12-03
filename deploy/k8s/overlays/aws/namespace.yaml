@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: opspilot
+  labels:
+    # OpsPilot's pods meet "restricted"; the in-cluster Redis doesn't, so warn and audit
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

@@ -1,0 +1,45 @@
+# OpsPilot on the AWS machine (deploy/aws): k3s on one EC2 instance, RDS for PostgreSQL,
+# S3 for documents, images from ECR. deploy/aws/instance/deploy.sh renders this with the
+# release's images and the environment's settings (a generated layer beside it, k8s/release-aws), and
+# creates the opspilot-secrets Secret from Secrets Manager; nothing secret is in this repo.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: opspilot
+
+resources:
+  - namespace.yaml
+  - ../../base
+  - ingress.yaml
+
+components:
+  - ../../components/redis
+
+patches:
+  # Images come from the account's private ECR: pulled with a token deploy.sh refreshes
+  - target: { kind: ServiceAccount, name: opspilot }
+    patch: |-
+      - { op: add, path: /imagePullSecrets, value: [{ name: ecr-pull }] }
+  # One machine: one of each to start, and the autoscalers stay within what it can hold
+  - target: { kind: Deployment, name: "opspilot-(api|worker|web)" }
+    patch: |-
+      - { op: replace, path: /spec/replicas, value: 1 }
+  - target: { kind: HorizontalPodAutoscaler, name: opspilot-api }
+    patch: |-
+      - { op: replace, path: /spec/minReplicas, value: 1 }
+      - { op: replace, path: /spec/maxReplicas, value: 3 }
+  - target: { kind: HorizontalPodAutoscaler, name: opspilot-worker }
+    patch: |-
+      - { op: replace, path: /spec/minReplicas, value: 1 }
+      - { op: replace, path: /spec/maxReplicas, value: 3 }
+  # Disruption budgets of "at least one" would block draining a one-node cluster
+  - target: { kind: PodDisruptionBudget }
+    patch: |-
+      $patch: delete
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata:
+        name: unused
+  - target: { kind: Deployment, name: "opspilot-(api|worker)" }
+    patch: |-
+      - { op: replace, path: /spec/template/spec/containers/0/resources/requests/cpu, value: 100m }

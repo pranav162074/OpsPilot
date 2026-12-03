@@ -1,5 +1,5 @@
-# Redis, for a local cluster: the Celery broker, rate limits and the query embedding cache.
-# Production uses a managed Redis, given as REDIS_URL and CELERY_BROKER_URL.
+# Redis in the cluster: the Celery broker, rate limits and the query embedding cache.
+# A larger production uses a managed Redis instead, given as REDIS_URL and CELERY_BROKER_URL.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
