@@ -24,3 +24,4 @@ demo/simulations.jsonl
 
 # Original files kept by STORAGE_BACKEND=local
 backend/data/
+deploy/k8s/release-aws/

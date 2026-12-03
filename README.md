@@ -623,6 +623,97 @@ On failure it prints pods, events and logs.
 
 The images, the smoke test, the worker's metrics and liveness command, and the scheduler were run here as they run in the cluster: as user 10001, read-only, against Postgres and Redis. The manifests were validated against Kubernetes 1.34 and 1.37 schemas. The cluster itself runs in CI. kind couldn't start pods in the sandbox this was built in (no nested containers), so CI is where the cluster is tested. Its first runs found two bugs this way: the kind overlay pointing at the wrong image names, and the worker startup race above.
 
+## AWS
+
+A demo environment on AWS, defined in Terraform ([`deploy/aws/terraform`](deploy/aws/terraform/main.tf)), deployed by GitHub Actions without stored keys, and removed with one script. It runs the same Kustomize manifests CI tests in kind.
+
+```
+           GitHub Actions ──OIDC──▶ deploy role ──▶ ECR (images), S3 (release bundle), SSM Run Command
+                                                                                         │
+ you (allowed_cidrs) ──:80──▶ EC2: k3s ─ Traefik ─▶ dashboard, API, workers, scheduler, Redis
+                                  │ instance role                     │
+                          S3 (documents), Secrets Manager      RDS PostgreSQL 17 + pgvector
+                                                               (private subnets, TLS)
+```
+
+| | |
+|---|---|
+| Network | A VPC with two public subnets for the machine and two private ones for the database, which have no route out at all. No NAT gateway: the machine reaches ECR, S3 and the model API directly, and an S3 gateway endpoint keeps S3 traffic on AWS's network. The VPC's default security group is emptied |
+| Compute | One EC2 machine (`t3a.medium`, Amazon Linux 2023) running k3s with the [`overlays/aws`](deploy/k8s/overlays/aws/kustomization.yaml) manifests. Traefik routes `/v1`, `/health` and `/mcp` to the API and everything else to the dashboard; `/metrics` stays inside. Redis runs in the cluster (a shared [component](deploy/k8s/components/redis/kustomization.yaml) with the kind overlay) |
+| Access | Port 80 only, from `allowed_cidrs` (required, no default). No SSH key and no port 22: a shell is `aws ssm start-session` |
+| Database | RDS for PostgreSQL 17 with pgvector: private, encrypted, TLS required. **RDS generates the password and keeps it in Secrets Manager**, so it's never in Terraform's state or this repo |
+| Storage | S3 for uploaded documents (`STORAGE_BACKEND=s3`): private, encrypted, TLS only, earlier versions kept 30 days. The pods reach it with the machine's role, not keys |
+| Images | ECR, one repository per image. Tags are the git commit and can't be overwritten, and images are scanned on push |
+| Secrets | `ADMIN_TOKEN`, `METRICS_TOKEN` and `INTEGRATIONS_KEY` are generated on the machine at the first deploy and stored in Secrets Manager. Terraform only creates the empty secret, so no value is in its state |
+| IAM | The machine's role reaches only this deployment's buckets, images, secrets and config. IMDSv2 only |
+| Cost guard | An optional AWS Budget emails at 80% of a monthly limit |
+
+**Deploys** ([`deploy-aws.yml`](.github/workflows/deploy-aws.yml)), on every push to `main` once set up, or by hand:
+
+1. GitHub signs a token saying which repository and environment the job runs in. AWS trades it for an hour of a role that trusts **only this repository's `aws` environment**. No AWS keys are stored in GitHub, and the environment's protection rules decide who can deploy.
+2. The role can push the two images (tagged with the commit), upload `deploy/` as a release bundle, and run one script on one machine. It can't read a secret or touch the database.
+3. On the machine, [`deploy.sh`](deploy/aws/instance/deploy.sh):
+   - reads where everything is from an SSM parameter;
+   - builds the Kubernetes Secret from Secrets Manager (the database URL from RDS's own secret, its password escaped);
+   - renders the overlay with this release's images;
+   - runs the migration Job and waits for every rollout;
+   - smoke-tests the result with [`deploy/smoke.py`](deploy/smoke.py): a runbook uploaded, indexed by a worker and found by search, and the dashboard loaded through the ingress.
+
+   A failure fails the workflow and prints why. The previous pods keep serving until new ones are ready.
+4. A changed secret changes an annotation on the pods, so they restart with it. A 6-hourly timer refreshes the ECR pull token, which lasts 12 hours.
+
+**Without a model key it's free to run beyond AWS:** local embeddings and no agent, and nothing calls a paid API. To turn Gemini on, set the key (read from the terminal, never on a command line) and deploy again:
+
+```bash
+deploy/aws/set-secret.sh GEMINI_API_KEY
+```
+
+Switching the embedding provider changes how documents are indexed, so set the key before uploading, or re-index after.
+
+**Setting it up** (Terraform ≥ 1.11, the AWS CLI with admin credentials for your account):
+
+```bash
+cd deploy/aws/terraform
+cp terraform.tfvars.example terraform.tfvars   # your address in allowed_cidrs
+terraform init
+terraform apply
+terraform output github_variables              # then, for each: gh variable set NAME --body VALUE
+```
+
+Then run **Actions → Deploy to AWS → Run workflow**, and open `terraform output url`. The admin token for creating workspaces is in Secrets Manager (`terraform output app_secret`).
+
+**Removing it:**
+
+```bash
+deploy/aws/teardown.sh
+```
+
+It runs `terraform destroy`: buckets with every object version, images, the app secret, and the database without a final snapshot. Then it asks AWS for anything still tagged `Project=opspilot` and fails if something is left.
+
+**Rough cost**, Mumbai, on demand:
+
+| | per hour |
+| --- | --- |
+| EC2 `t3a.medium` | $0.0246 |
+| RDS `db.t4g.micro` | $0.021 |
+| Public IPv4 address | $0.005 |
+| Storage (30 GB EBS, 20 GB RDS) | about $0.007 |
+| **Total** | **about $0.06, or $1.40 a day** |
+
+There's no NAT gateway or load balancer, either of which would cost more than all of the above.
+
+**Checked in CI** (`aws` job): `terraform fmt` and `validate`; `terraform test` plans and applies against a **mock AWS** (no account, nothing created) and asserts the security properties:
+- the database is private, encrypted and has no password in Terraform;
+- only port 80 is open, and only from `allowed_cidrs`;
+- IMDSv2 is required and the disk is encrypted;
+- buckets are private and refuse plain HTTP;
+- the deploy role trusts exactly one repository and environment, can't reach secrets, and uses no wildcard resources beyond what AWS requires;
+- everything can be destroyed.
+
+Changing the trust condition to `repo:…:*` makes it fail. [`test_deploy.py`](deploy/aws/instance/test_deploy.py) runs `deploy.sh` against fake `aws`, `kubectl` and instance metadata, with the real kustomize. It checks the Secret it builds, the release it renders and what it leaves behind (nothing with a secret in it). ShellCheck covers the scripts.
+
+What hasn't run is a real `terraform apply`: this was built without an AWS account. The configuration, the rendered manifests and the deploy script are tested as above; the first apply is the first real test.
+
 ## Checks
 
 From `backend/`, the same checks CI runs on every pull request:

@@ -1,0 +1,9 @@
+# Redis inside the cluster: the Celery broker, rate limits and the query embedding cache.
+# Used by the kind overlay and the AWS one (a single machine, where a managed Redis would
+# cost more than the machine). Data isn't persisted: queued tasks are re-queued by the
+# scheduler's stuck-document sweep after a restart.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - redis.yaml
