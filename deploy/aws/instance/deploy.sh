@@ -13,7 +13,8 @@
 set -euo pipefail
 
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-export PATH=/usr/local/bin:$PATH
+# k3s puts kubectl in /usr/local/bin. Added at the end, so a tool earlier on PATH wins
+export PATH=$PATH:/usr/local/bin
 NAME=${OPSPILOT_NAME:-opspilot}
 HOME_DIR=${OPSPILOT_HOME:-/opt/opspilot}
 RUN_DIR=${OPSPILOT_RUN_DIR:-/run} # memory-backed: secrets never touch the disk
