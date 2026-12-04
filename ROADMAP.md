@@ -11,7 +11,7 @@ The plan OpsPilot is built against: one branch at a time, each with tests, a pul
 | 1 | `chore/project-setup` | ✅ | #1 | MinIO in Compose (comes with S3 storage) |
 | 2 | `feat/workspaces-auth` | ✅ | #2 `feat/workspaces-auth` | |
 
-## Phase 2: The RAG core (resume checkpoint 1)
+## Phase 2: The RAG core
 
 | # | Planned branch | Status | Delivered in | Still missing |
 |---|---|---|---|---|
@@ -21,7 +21,7 @@ The plan OpsPilot is built against: one branch at a time, each with tests, a pul
 | 6 | `feat/retrieval-evals` | ✅ | #4, #5: question set, hit@k and MRR, comparison table in the README; #10 `feat/answer-quality`: quality gate in CI | |
 | 7 | `feat/grounded-answers` | ✅ | #5: answers citing passages, citations verified, reviewer pass, token counts; `#10 `feat/answer-quality`: SSE streaming, layered prompt-injection defences, cost tracking and budgets, answer evaluation with an LLM faithfulness judge | |
 
-## Phase 3: The incident agent (resume checkpoint 2)
+## Phase 3: The incident agent
 
 | # | Planned branch | Status | Delivered in | Still missing |
 |---|---|---|---|---|
@@ -30,7 +30,7 @@ The plan OpsPilot is built against: one branch at a time, each with tests, a pul
 | 10 | `feat/incident-lifecycle` | ✅ | #6 `feat/incidents`: open → acknowledged → resolved, Alertmanager webhook, automatic investigations, timeline; #9 `feat/agent-v2`: drafted, edited and published postmortems | |
 | 11 | `feat/mcp-server` | ✅ | #7 `feat/mcp-server` | |
 
-## Phase 4: Production-grade (resume checkpoint 3)
+## Phase 4: Production-grade
 
 | # | Planned branch | Status |
 |---|---|---|
@@ -38,8 +38,8 @@ The plan OpsPilot is built against: one branch at a time, each with tests, a pul
 | 13 | `feat/web-ui`: Next.js dashboard (streamed chat, incident view, citations) with Playwright tests | ✅ |
 | 14 | `perf/load-testing`: JMeter tests for ingestion and querying, optimisations with before/after numbers | ✅ |
 | 15 | `feat/kubernetes`: multi-stage images, manifests, worker autoscaling, kind smoke test in CI | ✅ |
-| 16 | `feat/aws-terraform`: VPC, compute, S3, ECR, IAM, secrets; deploys via GitHub OIDC; teardown script | 🔨 |
-| 17 | `docs/results`: architecture diagram, results tables, demo video, final resume bullets | ⬜ |
+| 16 | `feat/aws-terraform`: VPC, compute, S3, ECR, IAM, secrets; deploys via GitHub OIDC; teardown script | ✅ |
+| 17 | `docs/results`: architecture diagram, results tables, demo video | 🔨 |
 
 ## Next, in order
 
@@ -51,12 +51,12 @@ The plan OpsPilot is built against: one branch at a time, each with tests, a pul
 6. ✅ **#13 `feat/web-ui`.** The Next.js dashboard: streamed investigations, incidents with their answers and timelines, approving proposed actions; Playwright tests in CI.
 7. ✅ **#14 `perf/load-testing`.** JMeter plans for search and ingestion, profiling under load, and fixes measured before and after: indexing 2× faster, search +11%.
 8. ✅ **#15 `feat/kubernetes`.** Images for the API/worker and the dashboard, Kustomize manifests (autoscaling on CPU, or on the queue with KEDA; disruption budgets; network policies; restricted pod security), and a kind cluster in CI with an end-to-end smoke test.
-9. 🔨 **#16 `feat/aws-terraform`.** A demo environment on AWS in Terraform: VPC without a NAT gateway, k3s on one EC2 machine running the same manifests, RDS PostgreSQL with pgvector (RDS-managed password), S3, ECR, least-privilege IAM; deploys from GitHub through OIDC with no stored keys; a teardown script that checks nothing is left. Tested against a mock AWS in CI.
-10. Then #17 as planned.
+9. ✅ **#16 `feat/aws-terraform`.** A demo environment on AWS in Terraform: VPC without a NAT gateway, k3s on one EC2 machine running the same manifests, RDS PostgreSQL with pgvector (RDS-managed password), S3, ECR, least-privilege IAM; deploys from GitHub through OIDC with no stored keys; a teardown script that checks nothing is left. Tested against a mock AWS in CI.
+10. 🔨 **#17 `docs/results`.** The README opens with what OpsPilot does, a recorded demo and every measured result in one place, with what hasn't been measured yet. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) has the architecture, one alert followed end to end, and the design decisions with their trade-offs.
 
 ## Ground rules
 
 - Every branch ships with tests; CI runs against real Postgres, pgvector and Redis.
 - LLM calls are mocked in CI. Evaluations against the real model run by hand, and their reports are committed.
-- No number goes in the README or on the resume until it has been measured.
+- No number goes in the README until it has been measured.
 - AWS resources exist only for a demo, then are destroyed.
