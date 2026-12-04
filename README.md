@@ -1,8 +1,63 @@
 # OpsPilot
 
-An AI on-call assistant: retrieval over runbooks, incident write-ups and code, plus an agent that investigates production incidents using live metrics and logs.
+An AI on-call assistant. When an alert fires, OpsPilot opens an incident and investigates it. It checks recent deploys, queries the metrics and logs, and searches the team's runbooks, postmortems and code. Then it answers with every statement linked to its source, and proposes fixes that a person approves. Engineers can also ask it questions from the dashboard, or from Claude or Cursor over MCP.
 
-Work in progress: see [ROADMAP.md](ROADMAP.md) for every planned branch and where it stands.
+![The dashboard: an investigation streaming step by step to a cited answer, the incident with its timeline, approving the proposed rollback, and how the answer was reached](docs/demo/opspilot-demo.gif)
+
+<sub>The dashboard against the scripted API its browser tests use ([how it's recorded](docs/demo/README.md), [MP4](docs/demo/opspilot-demo.mp4)).</sub>
+
+- **[Results](#results):** what's been measured, and how to reproduce it.
+- **[How it's built](docs/ARCHITECTURE.md):** the architecture, one alert followed end to end, and the design decisions with their trade-offs.
+- **[ROADMAP.md](ROADMAP.md):** every branch, in the order it was built.
+
+**Stack:**
+- **Backend:** Python 3.13, FastAPI, SQLAlchemy (async) on PostgreSQL with pgvector, Celery on Redis.
+- **Agent and models:** a LangGraph agent; Gemini for the model and embeddings, with an offline embedder for tests.
+- **Dashboard:** Next.js.
+- **Observability:** Prometheus, Grafana, OpenTelemetry.
+- **Deployment:** Kubernetes (Kustomize, KEDA), Terraform on AWS.
+
+## Results
+
+Each number below was measured on the code in this repository, and the command that produced it is given.
+
+**Retrieval** ([details](#search)). 22 questions over a corpus of runbooks and a postmortem: half quote an exact identifier, half are paraphrases. The scores are hit@1 (is the right document first?) and MRR.
+
+| | hit@1 | MRR | paraphrases, hit@1 |
+| --- | ---: | ---: | ---: |
+| Keyword search alone | 0.50 | 0.50 | 0.08 |
+| Vector search alone (offline embedder) | 0.73 | 0.83 | 0.58 |
+| Hybrid (offline embedder) | 0.77 | 0.86 | 0.58 |
+| **Hybrid + cross-encoder re-ranker** (offline embedder) | **1.00** | **1.00** | **1.00** |
+| Hybrid with `gemini-embedding-001` | 1.00 | 1.00 | 1.00 |
+
+`uv run python -m opspilot.evals.retrieval --rerank` (from `backend/`). The offline rows were run again for this page, and CI fails a change that lowers them.
+
+**Throughput** ([details](#load-testing)). JMeter on a 2-vCPU machine, old and new code alternated on the same data:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Indexing, documents/s (8 clients, 300 runbooks) | 19.3 | **40.0** (2.1×) |
+| Search, requests/s (20 users, 400 runbooks) | 168 | **187** (+11%) |
+| Search p50 | 110 ms | **98 ms** |
+
+The causes, found with `py-spy`, were a new database connection for every ingestion step, and search loading columns it never showed. [`loadtest/RESULTS.md`](loadtest/RESULTS.md) has the method and every run.
+
+**Correctness, on every pull request:**
+
+| | |
+| --- | --- |
+| Backend tests | 231 (pytest, against real PostgreSQL, pgvector and Redis; the model is scripted) |
+| Retrieval quality gate | The evaluation above, with thresholds ([`thresholds.json`](backend/evals/thresholds.json)) |
+| Dashboard | 10 unit tests; 14 browser tests (Playwright) |
+| Kubernetes | Every manifest validated against Kubernetes 1.34's schemas. The images are built, the app deployed to a kind cluster, and a smoke test uploads a runbook, waits for a worker to index it and finds it by search. Every pod is checked to be locked down. It found two bugs the unit tests couldn't |
+| AWS | `terraform test` against a mock AWS checks the security properties (6 runs); the deploy script is tested against fake AWS and Kubernetes (4 tests) |
+
+**Not measured yet:**
+- **Answer quality with the real model.** The evaluation exists ([`evals/answer_cases.json`](backend/evals/answer_cases.json): grounding, citation precision, coverage, faithfulness), but it needs a Gemini key and isn't run in CI: `uv run python -m opspilot.evals.answers --json results.json`.
+- **The agent's root-cause accuracy** on the [simulated incidents](demo/README.md), whose true causes are recorded.
+- **AWS.** The environment is tested against a mock, not yet applied to a real account. Its cost (about $1.40 a day) is an estimate from on-demand prices.
+
 
 ## Running locally
 
